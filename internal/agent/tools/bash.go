@@ -70,6 +70,11 @@ type bashDescriptionData struct {
 	ModelID         string
 	RgAvailable     bool
 	GhAvailable     bool
+	// MsysUtils is a comma-separated list of the GNU utilities provided
+	// by a Git for Windows installation's MSYS2 binaries (empty when no
+	// installation was found). Drives the path-quirk warning in the
+	// template: those binaries take Windows paths, not POSIX ones.
+	MsysUtils string
 }
 
 var bannedCommands = []string{
@@ -155,6 +160,7 @@ func bashDescription(attribution *config.Attribution, modelID string) string {
 		ModelID:         modelID,
 		RgAvailable:     getRg() != "",
 		GhAvailable:     ghAvailable,
+		MsysUtils:       strings.Join(shell.MsysPosixUtils(), ", "),
 	}); err != nil {
 		// this should never happen.
 		panic("failed to execute bash description template: " + err.Error())

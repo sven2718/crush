@@ -3,7 +3,13 @@ Execute shell commands; long-running commands automatically move to background a
 <cross_platform>
 Uses mvdan/sh interpreter (Bash-compatible on all platforms including Windows).
 Use forward slashes for paths: "ls C:/foo/bar" not "ls C:\foo\bar".
+{{- if .MsysUtils }}
+These commands are provided by Git for Windows (MSYS2) binaries: {{ .MsysUtils }}.
+They take Windows paths only - always use C:/foo/bar style; POSIX paths like /tmp or /c/foo will NOT resolve.
+Do NOT edit repo files with shell tricks (`sed -i`, `echo >`, `>>`, python/perl one-liners): they rewrite whole files with LF endings and produce noisy, broken git diffs on CRLF repos. Use the edit, multiedit, or write tools for file edits - they preserve the file's existing line-ending style.
+{{- else }}
 Common shell builtins and core utils available on Windows.
+{{- end }}
 </cross_platform>
 
 <execution_steps>

@@ -331,6 +331,18 @@ files from the internet into your config.
 Crush works out of the box on Windows, and a few behaviors are worth
 knowing about:
 
+- **POSIX utilities.** Agent `bash` commands run through Crush's built-in,
+  cross-platform Bash interpreter (mvdan/sh) on every platform, with
+  unknown commands resolved through `PATH` and executed as real child
+  processes. On Windows, when a Git for Windows installation is detected,
+  Crush automatically puts its `usr\bin` directory on the interpreter's
+  `PATH`, giving agents the real MSYS2 GNU toolchain (`grep`, `sed`,
+  `awk`, `find`, `xargs`, ...) instead of the built-in Go coreutils
+  shims. One quirk: those MSYS binaries take Windows paths — `C:/foo`
+  works, `/tmp` and `/c/foo` do not — and the bash tool description tells
+  the agent exactly which commands are affected. Set `CRUSH_CORE_UTILS=1`
+  to force the Go shims even when Git for Windows is present.
+
 - **Line endings.** Crush's file-editing tools honor each repo's
   `.gitattributes` end-of-line conventions, so agent edits preserve the
   CRLF/LF style a file already uses instead of rewriting it.
