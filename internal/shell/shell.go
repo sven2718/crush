@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -307,6 +308,13 @@ func ExitCode(err error) int {
 	}
 	if exitErr, ok := errors.AsType[interp.ExitStatus](err); ok {
 		return int(exitErr)
+	}
+	// Executors that run commands as direct child processes (the
+	// powershell tool) surface failures as *exec.ExitError rather than
+	// mvdan's interp.ExitStatus.
+	var execErr *exec.ExitError
+	if errors.As(err, &execErr) {
+		return execErr.ExitCode()
 	}
 	return 1
 }

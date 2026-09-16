@@ -343,6 +343,11 @@ knowing about:
   the agent exactly which commands are affected. Set `CRUSH_CORE_UTILS=1`
   to force the Go shims even when Git for Windows is present.
 
+- **PowerShell tool.** On Windows hosts with `pwsh` or `powershell` on
+  `PATH`, agents get an additional PowerShell tool alongside `bash`, for
+  tasks where PowerShell is genuinely the right instrument (registry,
+  WMI/CIM, Windows services). Elsewhere the tool is not offered.
+
 - **Line endings.** Crush's file-editing tools honor each repo's
   `.gitattributes` end-of-line conventions, so agent edits preserve the
   CRLF/LF style a file already uses instead of rewriting it.

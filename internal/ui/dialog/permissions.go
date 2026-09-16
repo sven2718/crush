@@ -468,7 +468,8 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 
 	// Add tool-specific header info.
 	switch p.permission.ToolName {
-	case tools.BashToolName:
+	case tools.BashToolName, tools.PowerShellToolName:
+		// powershell shares the bash permission params shape.
 		if params, ok := p.permission.Params.(tools.BashPermissionsParams); ok {
 			lines = append(lines, p.renderKeyValue("Desc", params.Description, contentWidth))
 		}
@@ -541,6 +542,8 @@ func (p *Permissions) renderContent(width int) string {
 	switch p.permission.ToolName {
 	case tools.BashToolName:
 		return p.renderBashContent(width)
+	case tools.PowerShellToolName:
+		return p.renderPowerShellContent(width)
 	case tools.EditToolName:
 		return p.renderEditContent(width)
 	case tools.WriteToolName:
@@ -574,6 +577,20 @@ func (p *Permissions) renderBashContent(width int) string {
 	command, err := common.SyntaxHighlightLexerName(p.com.Styles, cmd, "bash", p.com.Styles.Dialog.ContentPanelBg)
 	if err != nil {
 		command = cmd
+	}
+	return p.renderContentPanel(command, width)
+}
+
+func (p *Permissions) renderPowerShellContent(width int) string {
+	// powershell shares the bash permission params shape.
+	params, ok := p.permission.Params.(tools.BashPermissionsParams)
+	if !ok {
+		return ""
+	}
+
+	command, err := common.SyntaxHighlightLexerName(p.com.Styles, params.Command, "powershell", p.com.Styles.Dialog.ContentPanelBg)
+	if err != nil {
+		command = params.Command
 	}
 	return p.renderContentPanel(command, width)
 }

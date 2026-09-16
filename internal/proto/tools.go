@@ -42,6 +42,12 @@ type BashResponseMetadata struct {
 	WorkingDirectory string `json:"working_directory"`
 }
 
+const PowerShellToolName = "powershell"
+
+// PowerShellPermissionsParams represents the permission parameters for the
+// powershell tool. It shares the bash tool's wire shape.
+type PowerShellPermissionsParams = tools.PowerShellPermissionsParams
+
 // DiagnosticsParams represents the parameters for the diagnostics tool.
 type DiagnosticsParams struct {
 	FilePath string `json:"file_path"`

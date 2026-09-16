@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -43,12 +44,11 @@ func (sb *syncBuffer) String() string {
 	return sb.buf.String()
 }
 
-// BackgroundShell represents a shell running in the background.
+// BackgroundShell represents a command running in the background.
 type BackgroundShell struct {
 	ID          string
 	Command     string
 	Description string
-	Shell       *Shell
 	WorkingDir  string
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -85,19 +85,33 @@ func GetBackgroundShellManager() *BackgroundShellManager {
 	return backgroundManager
 }
 
+// ExecFunc runs a command to completion, streaming output to the given
+// writers. It is the execution half of a background job, abstracted so a
+// job can run through an executor other than the POSIX Shell (e.g.
+// powershell.exe for the powershell tool).
+type ExecFunc func(ctx context.Context, stdout, stderr io.Writer) error
+
 // Start creates and starts a new background shell with the given command.
 func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, blockFuncs []BlockFunc, command string, description string) (*BackgroundShell, error) {
+	return m.StartFunc(ctx, workingDir, command, description, func(ctx context.Context, stdout, stderr io.Writer) error {
+		return NewShell(&Options{
+			WorkingDir: workingDir,
+			BlockFuncs: blockFuncs,
+		}).ExecStream(ctx, command, stdout, stderr)
+	})
+}
+
+// StartFunc creates and starts a new background job driven by execFn rather
+// than by a POSIX Shell. Everything else - job limits, IDs, output capture,
+// lifecycle - matches Start, so job_output and job_kill manage these jobs
+// exactly like shell jobs.
+func (m *BackgroundShellManager) StartFunc(ctx context.Context, workingDir string, command string, description string, execFn ExecFunc) (*BackgroundShell, error) {
 	// Check job limit
 	if m.shells.Len() >= MaxBackgroundJobs {
 		return nil, fmt.Errorf("maximum number of background jobs (%d) reached. Please terminate or wait for some jobs to complete", MaxBackgroundJobs)
 	}
 
 	id := fmt.Sprintf("%03X", idCounter.Add(1))
-
-	shell := NewShell(&Options{
-		WorkingDir: workingDir,
-		BlockFuncs: blockFuncs,
-	})
 
 	shellCtx, cancel := context.WithCancel(ctx)
 
@@ -106,7 +120,6 @@ func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, b
 		Command:     command,
 		Description: description,
 		WorkingDir:  workingDir,
-		Shell:       shell,
 		ctx:         shellCtx,
 		cancel:      cancel,
 		stdout:      &syncBuffer{},
@@ -119,7 +132,7 @@ func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, b
 	go func() {
 		defer close(bgShell.done)
 
-		err := shell.ExecStream(shellCtx, command, bgShell.stdout, bgShell.stderr)
+		err := execFn(shellCtx, bgShell.stdout, bgShell.stderr)
 
 		bgShell.exitErr = err
 		bgShell.completedAt.Store(time.Now().Unix())

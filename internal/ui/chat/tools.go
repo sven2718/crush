@@ -230,6 +230,8 @@ func NewToolMessageItem(
 	switch toolCall.Name {
 	case tools.BashToolName:
 		item = NewBashToolMessageItem(sty, toolCall, result, canceled, workingDir)
+	case tools.PowerShellToolName:
+		item = NewPowerShellToolMessageItem(sty, toolCall, result, canceled)
 	case tools.JobOutputToolName:
 		item = NewJobOutputToolMessageItem(sty, toolCall, result, canceled)
 	case tools.JobKillToolName:
@@ -1161,6 +1163,13 @@ func (t *baseToolMessageItem) formatParametersForCopy() string {
 			cmd = strings.ReplaceAll(cmd, "\t", "    ")
 			return fmt.Sprintf("**Command:** %s", cmd)
 		}
+	case tools.PowerShellToolName:
+		var params tools.PowerShellParams
+		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
+			cmd := strings.ReplaceAll(params.Command, "\n", " ")
+			cmd = strings.ReplaceAll(cmd, "\t", "    ")
+			return fmt.Sprintf("**Command:** %s", cmd)
+		}
 	case tools.ViewToolName:
 		var params tools.ViewParams
 		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
@@ -1322,6 +1331,8 @@ func (t *baseToolMessageItem) formatResultForCopy() string {
 	switch t.toolCall.Name {
 	case tools.BashToolName:
 		return t.formatBashResultForCopy()
+	case tools.PowerShellToolName:
+		return t.formatPowerShellResultForCopy()
 	case tools.ViewToolName:
 		return t.formatViewResultForCopy()
 	case tools.EditToolName:
@@ -1366,6 +1377,29 @@ func (t *baseToolMessageItem) formatBashResultForCopy() string {
 	}
 
 	return fmt.Sprintf("```bash\n%s\n```", output)
+}
+
+// formatPowerShellResultForCopy formats powershell tool results for clipboard.
+func (t *baseToolMessageItem) formatPowerShellResultForCopy() string {
+	if t.result == nil {
+		return ""
+	}
+
+	var meta tools.PowerShellResponseMetadata
+	if t.result.Metadata != "" {
+		json.Unmarshal([]byte(t.result.Metadata), &meta)
+	}
+
+	output := meta.Output
+	if output == "" && t.result.Content != tools.BashNoOutput {
+		output = t.result.Content
+	}
+
+	if output == "" {
+		return ""
+	}
+
+	return fmt.Sprintf("```powershell\n%s\n```", output)
 }
 
 // formatViewResultForCopy formats view tool results for clipboard.
@@ -1658,6 +1692,8 @@ func prettifyToolName(name string) string {
 		return "Agent"
 	case tools.BashToolName:
 		return "Bash"
+	case tools.PowerShellToolName:
+		return "PowerShell"
 	case tools.JobOutputToolName:
 		return "Job: Output"
 	case tools.JobKillToolName:
