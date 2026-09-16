@@ -92,10 +92,11 @@ func NewWriteTool(
 			}
 
 			oldContent := ""
+			var oldBytes []byte
 			if fileInfo != nil && !fileInfo.IsDir() {
-				oldBytes, readErr := os.ReadFile(filePath)
-				if readErr == nil {
-					oldContent = string(oldBytes)
+				if b, readErr := os.ReadFile(filePath); readErr == nil {
+					oldBytes = b
+					oldContent = string(b)
 				}
 			}
 
@@ -134,7 +135,11 @@ func NewWriteTool(
 				return resp, nil
 			}
 
-			err = os.WriteFile(filePath, []byte(params.Content), 0o644)
+			// Resolve EOL via .gitattributes (with file-content fallback for
+			// existing files) so we don't churn line endings on overwrite.
+			// ApplyEOL handles the conversion idempotently.
+			eolStyle := fsext.ResolveEOLForWrite(filePath, oldBytes)
+			err = os.WriteFile(filePath, []byte(fsext.ApplyEOL(params.Content, eolStyle)), 0o644)
 			if err != nil {
 				return fantasy.ToolResponse{}, fmt.Errorf("error writing file: %w", err)
 			}

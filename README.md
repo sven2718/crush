@@ -326,6 +326,15 @@ shell, and any `$(...)` in `crush.json` runs at load time. Don't launch Crush
 in a directory whose config you haven't reviewed, and don't randomly `source`
 files from the internet into your config.
 
+### Windows
+
+Crush works out of the box on Windows, and a few behaviors are worth
+knowing about:
+
+- **Line endings.** Crush's file-editing tools honor each repo's
+  `.gitattributes` end-of-line conventions, so agent edits preserve the
+  CRLF/LF style a file already uses instead of rewriting it.
+
 ### Environment Variables
 
 The top-level `env` field sets environment variables at startup, before

@@ -10,6 +10,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/filetracker"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -97,7 +98,9 @@ func NewReplaceSymbolTool(
 				return fantasy.ToolResponse{}, fmt.Errorf("failed to read file: %w", err)
 			}
 
-			lines := strings.Split(string(content), "\n")
+			eolStyle := fsext.ResolveEOLForWrite(params.FilePath, content)
+			normalized, _ := fsext.ToUnixLineEndings(string(content))
+			lines := strings.Split(normalized, "\n")
 			startLine := int(rng.Start.Line)
 			endLine := int(rng.End.Line)
 			if startLine >= len(lines) || endLine >= len(lines) {
@@ -139,7 +142,7 @@ func NewReplaceSymbolTool(
 					Description: fmt.Sprintf("%s symbol '%s' in %s", action, params.Symbol, params.FilePath),
 					Params: ReplaceSymbolPermissionsParams{
 						FilePath:   params.FilePath,
-						OldContent: string(content),
+						OldContent: normalized,
 						NewContent: newContent,
 					},
 				})
@@ -157,7 +160,7 @@ func NewReplaceSymbolTool(
 				}
 			}
 
-			if err := os.WriteFile(params.FilePath, []byte(newContent), 0o644); err != nil {
+			if err := os.WriteFile(params.FilePath, []byte(fsext.ApplyEOL(newContent, eolStyle)), 0o644); err != nil {
 				return fantasy.ToolResponse{}, fmt.Errorf("failed to write file: %w", err)
 			}
 
@@ -182,7 +185,7 @@ func NewReplaceSymbolTool(
 			resp := fantasy.NewTextResponse(summary + "\n" + getDiagnostics(params.FilePath, lspManager))
 			resp = fantasy.WithResponseMetadata(resp, ReplaceSymbolResponseMetadata{
 				FilePath:   params.FilePath,
-				OldContent: string(content),
+				OldContent: normalized,
 				NewContent: newContent,
 				Action:     action,
 			})
