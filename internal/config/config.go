@@ -568,16 +568,7 @@ type Permissions struct {
 	// AllowedCommands removes entries from the effective dangerous list,
 	// including the built-in defaults.
 	AllowedCommands []string `json:"allowed_commands,omitempty" jsonschema:"description=Shell commands to drop from the dangerous list so they stop prompting,example=curl,example=ssh"`
-	// SafeCommands are exact command lines that skip the permission prompt
-	// entirely, e.g. "go build" or "cargo check". An entry matches only when
-	// the command is written exactly as given, with no extra arguments and
-	// no flags, so "go build" never covers "go build -o /usr/local/bin/x".
-	//
-	// This is the narrow form on purpose. The built-in list carries a flag
-	// policy per command, which is what lets `git log` through while holding
-	// back `git push` and `git diff --output=FILE`. Expressing that in
-	// configuration would be a small security language, and the thing people
-	// actually want to say is "the exact command I run fifty times a day".
+	// SafeCommands are exact command lines that skip the permission prompt.
 	SafeCommands []string `json:"safe_commands,omitempty" jsonschema:"description=Exact command lines that skip the permission prompt. Matched literally with no extra arguments,example=go build,example=cargo check"`
 }
 
@@ -622,23 +613,43 @@ type Options struct {
 	// the SQLite database and workspace overrides. Relative paths are
 	// resolved against the working directory; absolute paths are used
 	// verbatim. After defaulting the stored value is always absolute.
-	DataDirectory             string       `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
-	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
-	EnabledTools              []string     `json:"enabled_tools,omitempty" jsonschema:"description=Opt-in built-in tools to give the agent. Only the LSP refactoring and lookup tools are opt-in.,example=lsp_rename,example=lsp_replace_symbol"`
-	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
-	DisableSubagents          bool         `json:"disable_subagents,omitempty" jsonschema:"description=Prevent agents from starting subagents. Removes the agent\\, agent_dispatch\\, agent_send\\, agent_status\\, agent_stop\\, and agentic_fetch tools,default=false"`
-	DisableDefaultProviders   bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
-	Attribution               *Attribution `json:"attribution,omitempty" jsonschema:"description=Attribution settings for generated content"`
-	DisableMetrics            bool         `json:"disable_metrics,omitempty" jsonschema:"description=Disable sending metrics,default=false"`
-	InitializeAs              string       `json:"initialize_as,omitempty" jsonschema:"description=Name of the context file to create/update during project initialization,default=AGENTS.md,example=AGENTS.md,example=CRUSH.md,example=CLAUDE.md,example=docs/LLMs.md"`
-	AutoLSP                   *bool        `json:"auto_lsp,omitempty" jsonschema:"description=Automatically setup LSPs based on root markers,default=true"`
-	RedactSecrets             *bool        `json:"redact_secrets,omitempty" jsonschema:"description=Hide API keys\\, tokens\\, passwords\\, and private keys found in tool output\\, shell commands\\, and attachments before they reach the model,default=true"`
-	Progress                  *bool        `json:"progress,omitempty" jsonschema:"description=Show indeterminate progress updates during long operations,default=true"`
-	Notifications             string       `json:"notifications,omitempty" jsonschema:"description=Notification style to use. Options: auto (default)\\, native\\, osc\\, bell\\, disabled. Auto selects based on environment: native for local sessions\\, osc for SSH (with automatic OSC 99/777/9 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
-	DisabledSkills            []string     `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=crush-config"`
-	RequestTimeout            *int         `json:"request_timeout,omitempty" jsonschema:"description=Timeout in seconds for each LLM API request. Streaming responses are aborted only after this much inactivity between tokens\\, so slow but active streams are never killed; the wait for the first token gets at least five minutes for prompt prefill. 0 disables it\\, negative values are invalid.,default=60,example=120,example=300,example=0"`
-	MaxBackgroundJobs         *int         `json:"max_background_jobs,omitempty" jsonschema:"description=How many background shell jobs may run at once in each session. Jobs that have finished never count against it. Across all sessions at most 500 run at once\\, or this many if it is higher. 0 or negative restores the default.,default=50,example=10,example=200"`
-	MaxSubagentSteps          *int         `json:"max_subagent_steps,omitempty" jsonschema:"description=Maximum number of model steps a subagent may take in one turn before it must stop and report. 0 or negative restores the default.,default=350,example=100,example=300"`
+	DataDirectory string `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
+	// ArchiveRemotes is the ordered list of candidate git remote URLs
+	// for the shared session-archive repo (e.g. a bare repo on a
+	// home-LAN host).  Setting it opts the project into session
+	// archiving wholesale: crush clones the working tree into
+	// <data_directory>/archive on first run, heals it when it drifts,
+	// and pushes session snapshots as they change.  Empty means no
+	// archiving, even if a working tree happens to exist on disk.
+	//
+	// The list exists because the same archive repo is typically
+	// reachable through different URLs depending on where crush is
+	// running (a local path on the host itself, an ssh URL on the
+	// LAN, another ssh URL through an external endpoint).  At clone
+	// time the candidates are probed in order and the first one that
+	// answers wins; if the active remote later becomes unreachable,
+	// the archiver re-probes the list and re-points origin at the
+	// first reachable candidate.  For backward compatibility the JSON
+	// value may also be a single string, treated as a one-element
+	// list.
+	ArchiveRemotes            ArchiveRemotes `json:"archive_remote,omitempty" jsonschema:"description=Git remote URL(s) of the shared session-archive repo\\, as a string or an ordered list of candidate URLs. Setting it enables session archiving\\, including auto-cloning the archive working tree on first run. When several URLs are given\\, the first reachable one is used and crush re-points automatically if it becomes unreachable. Empty disables archiving.,example=sven@pell:/home/sven/git/crushlogs.git"`
+	DisabledTools             []string       `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
+	DisableProviderAutoUpdate bool           `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
+	DisableDefaultProviders   bool           `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
+	Attribution               *Attribution   `json:"attribution,omitempty" jsonschema:"description=Attribution settings for generated content"`
+	DisableMetrics            bool           `json:"disable_metrics,omitempty" jsonschema:"description=Disable sending metrics,default=false"`
+	InitializeAs              string         `json:"initialize_as,omitempty" jsonschema:"description=Name of the context file to create/update during project initialization,default=AGENTS.md,example=AGENTS.md,example=CRUSH.md,example=CLAUDE.md,example=docs/LLMs.md"`
+	AutoLSP                   *bool          `json:"auto_lsp,omitempty" jsonschema:"description=Automatically setup LSPs based on root markers,default=true"`
+	Progress                  *bool          `json:"progress,omitempty" jsonschema:"description=Show indeterminate progress updates during long operations,default=true"`
+	DisabledSkills            []string       `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=crush-config"`
+	RequestTimeout            *int           `json:"request_timeout,omitempty" jsonschema:"description=Timeout in seconds for each LLM API request. Streaming responses are aborted only after this much inactivity between tokens\\, so slow but active streams are never killed; the wait for the first token gets at least five minutes for prompt prefill. 0 disables it\\, negative values are invalid.,default=60,example=120,example=300,example=0"`
+	BannedCommands            *[]string      `json:"banned_commands,omitempty" jsonschema:"description=Override the bash tool's banned-command safety list. Omitted = use built-in defaults; an empty list = disable simple command bans entirely. Replaces the default list (does not merge). Argument-pattern blocks like 'apt install' stay enforced regardless.,example=fdisk,example=mkfs"`
+	EnabledTools              []string       `json:"enabled_tools,omitempty" jsonschema:"description=Opt-in built-in tools to give the agent. Only the LSP refactoring and lookup tools are opt-in.,example=lsp_rename,example=lsp_replace_symbol"`
+	RedactSecrets             *bool          `json:"redact_secrets,omitempty" jsonschema:"description=Hide API keys\\, tokens\\, passwords\\, and private keys found in tool output\\, shell commands\\, and attachments before they reach the model,default=true"`
+	MaxBackgroundJobs         *int           `json:"max_background_jobs,omitempty" jsonschema:"description=How many background shell jobs may run at once in each session. Jobs that have finished never count against it. Across all sessions at most 500 run at once\\, or this many if it is higher. 0 or negative restores the default.,default=50,example=10,example=200"`
+	MaxSubagentSteps          *int           `json:"max_subagent_steps,omitempty" jsonschema:"description=Maximum number of model steps a subagent may take in one turn before it must stop and report. 0 or negative restores the default.,default=350,example=100,example=300"`
+	Notifications             string         `json:"notifications,omitempty" jsonschema:"description=Notification style to use. Options: auto (default)\\, native\\, osc\\, bell\\, disabled. Auto selects based on environment: native for local sessions\\, osc for SSH (with automatic OSC 99/777/9 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
+	DisableSubagents          bool           `json:"disable_subagents,omitempty" jsonschema:"description=Prevent agents from starting subagents. Removes the agent\\, agent_dispatch\\, agent_send\\, agent_status\\, agent_stop\\, and agentic_fetch tools,default=false"`
 	// PinentryIntegrated renders GPG passphrase/PIN prompts as a native
 	// Crush dialog (loopback pinentry) instead of handing the terminal
 	// over to an external pinentry program. No GPG or git configuration

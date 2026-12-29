@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -675,15 +676,27 @@ func ExitCode(err error) int {
 	if exitErr, ok := errors.AsType[interp.ExitStatus](err); ok {
 		return int(exitErr)
 	}
+	// Executors that run commands as direct child processes (the
+	// powershell tool) surface failures as *exec.ExitError rather than
+	// mvdan's interp.ExitStatus.
+	var execErr *exec.ExitError
+	if errors.As(err, &execErr) {
+		return execErr.ExitCode()
+	}
 	return 1
 }
 
 // Describe says how a finished command ended, or "" when it succeeded.
+// Both the POSIX interpreter and direct child-process executors (PowerShell)
+// use this so timeout, cancellation, and exit status text cannot drift.
 func Describe(err error) string {
 	if err == nil {
 		return ""
 	}
-	if IsInterrupt(err) {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "Command timed out before completion"
+	}
+	if errors.Is(err, context.Canceled) {
 		return "Command was aborted before completion"
 	}
 	if status, ok := errors.AsType[interp.ExitStatus](err); ok {
@@ -691,6 +704,10 @@ func Describe(err error) string {
 			return ""
 		}
 		return fmt.Sprintf("Exit code %d", status)
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() != 0 {
+		return fmt.Sprintf("Exit code %d", exitErr.ExitCode())
 	}
 	return "Error: " + err.Error()
 }

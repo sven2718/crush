@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"sync"
@@ -104,7 +105,21 @@ func GetBackgroundShellManager() *BackgroundShellManager {
 // [MaxRunningJobs] are running in total. The shell is tagged with scope,
 // so lookups can be limited to it and [BackgroundShellManager.KillOwned]
 // can stop it with its owner's other shells.
+// Start creates a background shell from opts. StartFunc additionally accepts
+// a prepared shell and executor so PowerShell can share this job lifecycle.
 func (m *BackgroundShellManager) Start(ctx context.Context, scope JobScope, opts *Options, command, description string, maxJobs int) (*BackgroundShell, error) {
+	shell := NewShell(opts)
+	return m.StartFunc(ctx, scope, shell.GetWorkingDir(), command, description, maxJobs, shell, func(ctx context.Context, stdout, stderr io.Writer) error {
+		return shell.ExecStream(ctx, command, stdout, stderr)
+	})
+}
+
+// ExecFunc runs a command while streaming its output.
+type ExecFunc func(ctx context.Context, stdout, stderr io.Writer) error
+
+// StartFunc starts a background job driven by execFn. shell is optional and
+// retained for callers that need the POSIX shell's state.
+func (m *BackgroundShellManager) StartFunc(ctx context.Context, scope JobScope, workingDir, command, description string, maxJobs int, shell *Shell, execFn ExecFunc) (*BackgroundShell, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -118,8 +133,9 @@ func (m *BackgroundShellManager) Start(ctx context.Context, scope JobScope, opts
 
 	seq := idCounter.Add(1)
 	id := fmt.Sprintf("%03X", seq)
-
-	shell := NewShell(opts)
+	if shell != nil {
+		workingDir = shell.GetWorkingDir()
+	}
 
 	shellCtx, cancel := context.WithCancel(ctx)
 
@@ -127,7 +143,7 @@ func (m *BackgroundShellManager) Start(ctx context.Context, scope JobScope, opts
 		ID:          id,
 		Command:     command,
 		Description: description,
-		WorkingDir:  shell.cwd,
+		WorkingDir:  workingDir,
 		Shell:       shell,
 		StartedAt:   time.Now(),
 		seq:         seq,
@@ -142,6 +158,7 @@ func (m *BackgroundShellManager) Start(ctx context.Context, scope JobScope, opts
 	m.shells[id] = bgShell
 
 	go func() {
+		defer cancel()
 		defer func() {
 			close(bgShell.done)
 			bgShell.maybeReport()
@@ -150,11 +167,14 @@ func (m *BackgroundShellManager) Start(ctx context.Context, scope JobScope, opts
 			}
 		}()
 
-		var err error
-		if opts != nil && opts.Run != nil {
-			err = opts.Run(shellCtx, bgShell.stdout, bgShell.stderr)
-		} else {
-			err = shell.ExecStream(shellCtx, command, bgShell.stdout, bgShell.stderr)
+		err := execFn(shellCtx, bgShell.stdout, bgShell.stderr)
+		if ctxErr := shellCtx.Err(); ctxErr != nil && err != nil {
+			// Process runners commonly report only an exit status after context
+			// cancellation. Preserve the cause so callers can distinguish a
+			// timeout or abort from an ordinary command failure.
+			// ponytail: keep execFn error wrapping in mind if the caller's
+			// context error must survive a more specific runner error.
+			err = ctxErr
 		}
 
 		bgShell.exitErr = err
@@ -447,6 +467,15 @@ func (bs *BackgroundShell) CompletedAt() time.Time {
 		return time.Unix(0, at)
 	}
 	return time.Time{}
+}
+
+// Elapsed returns the job's running time, frozen when it completes.
+func (bs *BackgroundShell) Elapsed() time.Duration {
+	end := bs.CompletedAt()
+	if end.IsZero() {
+		end = time.Now()
+	}
+	return end.Sub(bs.StartedAt)
 }
 
 // IsDone checks if the background shell has finished execution.

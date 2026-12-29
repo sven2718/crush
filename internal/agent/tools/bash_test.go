@@ -105,6 +105,65 @@ func TestBashTool_CustomAutoBackgroundThreshold(t *testing.T) {
 	require.NoError(t, bgManager.Kill(t.Context(), meta.ShellID))
 }
 
+func TestBashTool_TimeoutAliasHandsOffPartialOutput(t *testing.T) {
+	workingDir := t.TempDir()
+	tool := newBashToolForTest(workingDir)
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+
+	resp := runBashTool(t, tool, ctx, BashParams{
+		Description: "timeout alias",
+		Command:     "echo before && sleep 2 && echo done",
+		Timeout:     1,
+	})
+	require.False(t, resp.IsError)
+	var meta BashResponseMetadata
+	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+	require.True(t, meta.Background)
+	require.NotEmpty(t, meta.ShellID)
+	require.Contains(t, resp.Content, "Output so far:")
+	require.Contains(t, resp.Content, "before")
+	require.Contains(t, meta.Output, "before")
+
+	bgManager := shell.GetBackgroundShellManager()
+	bgShell, ok := bgManager.Get(meta.ShellID)
+	require.True(t, ok)
+	bgShell.Wait()
+	stdout, _, done, err := bgShell.GetOutput()
+	require.True(t, done)
+	require.NoError(t, err)
+	require.Contains(t, stdout, "done")
+	require.NoError(t, bgManager.Remove(meta.ShellID))
+}
+
+func TestBashTool_BackgroundTimeoutTerminates(t *testing.T) {
+	workingDir := t.TempDir()
+	tool := newBashToolForTest(workingDir)
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+
+	resp := runBashTool(t, tool, ctx, BashParams{
+		Description:     "background timeout",
+		Command:         "sleep 10 && echo unexpected",
+		RunInBackground: true,
+		Timeout:         2,
+	})
+	require.False(t, resp.IsError)
+	var meta BashResponseMetadata
+	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+	require.NotEmpty(t, meta.ShellID)
+
+	bgManager := shell.GetBackgroundShellManager()
+	bgShell, ok := bgManager.Get(meta.ShellID)
+	require.True(t, ok)
+	bgShell.Wait()
+	stdout, stderr, done, err := bgShell.GetOutput()
+	require.True(t, done)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NotContains(t, stdout, "unexpected")
+	require.Contains(t, formatOutput(t.Context(), stdout, stderr, err, workingDir), "Command timed out before completion")
+	require.Contains(t, ReadJobResult(t.Context(), bgShell, workingDir).Text, "Command timed out before completion")
+	require.NoError(t, bgManager.Remove(meta.ShellID))
+}
+
 func TestBashTool_BackgroundFastExitReturnsEarly(t *testing.T) {
 	workingDir := t.TempDir()
 	tool := newBashToolForTest(workingDir)
@@ -1094,15 +1153,4 @@ func TestBashDescriptionCoreutils(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestBashDescriptionTerminalLine verifies bash only sends interactive
-// commands to the terminal tool when that tool exists.
-func TestBashDescriptionTerminalLine(t *testing.T) {
-	t.Parallel()
-	attr := &config.Attribution{}
-	require.Contains(t, bashDescription(attr, "m", nil, false, shell.CoreutilsTurtle, true), "belong in the terminal tool")
-	without := bashDescription(attr, "m", nil, false, shell.CoreutilsTurtle, false)
-	require.NotContains(t, without, "terminal tool")
-	require.Contains(t, without, "ask the user to run them")
 }

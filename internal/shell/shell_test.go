@@ -137,7 +137,8 @@ func TestDescribe(t *testing.T) {
 		{name: "exit code zero", err: interp.ExitStatus(0), want: ""},
 		{name: "plain error", err: errors.New("boom"), want: "Error: boom"},
 		{name: "canceled", err: context.Canceled, want: "Command was aborted before completion"},
-		{name: "deadline", err: context.DeadlineExceeded, want: "Command was aborted before completion"},
+		{name: "deadline", err: context.DeadlineExceeded, want: "Command timed out before completion"},
+		{name: "wrapped deadline", err: fmt.Errorf("run: %w", context.DeadlineExceeded), want: "Command timed out before completion"},
 		{name: "wrapped canceled", err: fmt.Errorf("run: %w", context.Canceled), want: "Command was aborted before completion"},
 	}
 	for _, tt := range tests {

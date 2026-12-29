@@ -77,6 +77,7 @@ func buildCrushInfo(ctx context.Context, cfg *config.ConfigStore, mcpStates map[
 	writeHooks(&b, cfg)
 	writePermissions(&b, cfg)
 	writeDisabledTools(&b, cfg)
+	writeBashConfig(&b, cfg)
 	writeOptions(&b, cfg)
 	writeAttribution(&b, cfg)
 
@@ -423,6 +424,33 @@ func writeDisabledTools(b *strings.Builder, cfg *config.ConfigStore) {
 	slices.Sort(sorted)
 	b.WriteString("[tools]\n")
 	fmt.Fprintf(b, "disabled = %s\n", strings.Join(sorted, ", "))
+	b.WriteString("\n")
+}
+
+// writeBashConfig surfaces a user-configured replacement for the bash
+// tool's default banned-command list. Permission modes are reported
+// separately, and do not alter the configured list itself.
+func writeBashConfig(b *strings.Builder, cfg *config.ConfigStore) {
+	c := cfg.Config()
+	var override *[]string
+	if c.Options != nil {
+		override = c.Options.BannedCommands
+	}
+	if override == nil {
+		return
+	}
+	banned := ResolveBannedCommands(override)
+	b.WriteString("[bash]\n")
+	switch {
+	case override != nil && len(*override) == 0:
+		b.WriteString("banned_commands = (empty: simple command bans disabled by config)\n")
+	case override != nil:
+		sorted := slices.Clone(banned)
+		slices.Sort(sorted)
+		fmt.Fprintf(b, "banned_commands = %s (config override; %d defaults dropped)\n",
+			strings.Join(sorted, ", "),
+			len(DefaultBannedCommands))
+	}
 	b.WriteString("\n")
 }
 

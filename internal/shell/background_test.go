@@ -305,6 +305,25 @@ func TestBackgroundShellManager_KillAll_Timeout(t *testing.T) {
 	require.Less(t, elapsed, 2*time.Second)
 }
 
+func TestBackgroundShell_Elapsed(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	bgManager := GetBackgroundShellManager()
+	bgShell, err := bgManager.Start(t.Context(), JobScope{}, &Options{WorkingDir: workingDir, Coreutils: CoreutilsTurtle}, "sleep 0.2", "", 50)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = bgManager.Kill(context.Background(), bgShell.ID) })
+
+	require.False(t, bgShell.StartedAt.IsZero())
+	time.Sleep(50 * time.Millisecond)
+	require.Greater(t, bgShell.Elapsed(), time.Duration(0))
+
+	bgShell.Wait()
+	finished := bgShell.Elapsed()
+	time.Sleep(50 * time.Millisecond)
+	require.Equal(t, finished, bgShell.Elapsed(), "elapsed must freeze once the job finishes")
+}
+
 // TestBackgroundShellManager_KillOwned guards that tearing down one
 // workspace kills only the shells it owns.
 func TestBackgroundShellManager_KillOwned(t *testing.T) {

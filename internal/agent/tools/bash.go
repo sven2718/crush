@@ -28,11 +28,12 @@ import (
 )
 
 type BashParams struct {
-	Description         string `json:"description" description:"What it does, under ~30 characters"`
-	Command             string `json:"command"`
-	WorkingDir          string `json:"working_dir,omitempty" description:"Defaults to the project directory"`
-	RunInBackground     bool   `json:"run_in_background,omitempty" description:"Start it as a background job"`
-	AutoBackgroundAfter int    `json:"auto_background_after,omitempty" description:"Seconds before it moves to the background (default 60)"`
+	Description         string `json:"description,omitempty" description:"A brief description of what the command does, try to keep it under 30 characters or so"`
+	Command             string `json:"command" description:"The command to execute"`
+	WorkingDir          string `json:"working_dir,omitempty" description:"The working directory to execute the command in (defaults to current directory)"`
+	RunInBackground     bool   `json:"run_in_background,omitempty" description:"Set to true (boolean) to run this command in the background. Use job_output to read the output later."`
+	AutoBackgroundAfter int    `json:"auto_background_after,omitempty" description:"Seconds to wait before automatically moving the command to a background job (default: 60)"`
+	Timeout             int    `json:"timeout,omitempty" description:"Foreground: seconds before moving the command to a background job (alias for auto_background_after). With run_in_background=true: maximum runtime in seconds before termination."`
 }
 
 type BashPermissionsParams struct {
@@ -41,6 +42,7 @@ type BashPermissionsParams struct {
 	WorkingDir          string `json:"working_dir"`
 	RunInBackground     bool   `json:"run_in_background"`
 	AutoBackgroundAfter int    `json:"auto_background_after"`
+	Timeout             int    `json:"timeout"`
 	// SessionProgram is set when "allow for session" would approve every
 	// later call of this program rather than only this exact command, so
 	// the prompt can say so.
@@ -174,6 +176,18 @@ var defaultBlockedCommands = []string{
 	"pfctl",
 	"route",
 	"ufw",
+}
+
+// DefaultBannedCommands is retained for configuration and diagnostics that
+// display the built-in safety list.
+var DefaultBannedCommands = defaultBlockedCommands
+
+// ResolveBannedCommands applies the optional legacy whole-list override.
+func ResolveBannedCommands(override *[]string) []string {
+	if override != nil {
+		return slices.Clone(*override)
+	}
+	return slices.Clone(DefaultBannedCommands)
 }
 
 // resolveBlockedCommands returns the effective dangerous-command list:
@@ -327,6 +341,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 					WorkingDir:          params.WorkingDir,
 					RunInBackground:     params.RunInBackground,
 					AutoBackgroundAfter: params.AutoBackgroundAfter,
+					Timeout:             params.Timeout,
 				}
 				description := fmt.Sprintf("Execute command: %s", params.Command)
 				if grantKey != params.Command {
@@ -446,21 +461,51 @@ func yoloBlockedMessage(check shell.CommandCheck, blocked []string) string {
 }
 
 func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell.Options, spillDir string, maxBackgroundJobs int, jobs BackgroundJobs, scope shell.JobScope, progress *progressReporter) (fantasy.ToolResponse, error) {
-	// If explicitly requested as background, start immediately with detached context
-	if params.RunInBackground {
-		startTime := time.Now()
-		bgManager := shell.GetBackgroundShellManager()
-		// Detach from the call's cancellation but keep its values, such as the shell env.
-		bgShell, err := bgManager.Start(context.WithoutCancel(ctx), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
+	// Start with detached context so it can survive if moved to background.
+	// The foreground timeout aliases autoBackgroundAfter; an explicit
+	// background timeout bounds execution instead. PowerShell shares this
+	// lifecycle through runManagedCommand.
+	sh := shell.NewShell(shellOpts)
+	execFn := func(ctx context.Context, stdout, stderr io.Writer) error {
+		return sh.ExecStream(ctx, params.Command, stdout, stderr)
+	}
+	resp, _, err := runManagedCommand(ctx, scope, sh, execFn, params.Command, params.Description, sh.GetWorkingDir(), spillDir, maxBackgroundJobs, params.RunInBackground, params.AutoBackgroundAfter, params.Timeout, jobs, progress)
+	return resp, err
+}
+
+// runManagedCommand is the common Bash/PowerShell job lifecycle. Foreground
+// timeout aliases autoBackgroundAfter; an explicit background timeout bounds
+// execution instead. The bool reports synchronous completion for callers
+// that perform post-command cleanup.
+func runManagedCommand(ctx context.Context, scope shell.JobScope, sh *shell.Shell, execFn shell.ExecFunc, command, description, execWorkingDir, spillDir string, maxBackgroundJobs int, runInBackground bool, autoBackgroundAfter, timeout int, jobs BackgroundJobs, progress *progressReporter) (fantasy.ToolResponse, bool, error) {
+	bgManager := shell.GetBackgroundShellManager()
+	start := func() (*shell.BackgroundShell, error) {
+		commandCtx := context.WithoutCancel(ctx)
+		cancel := func() {}
+		if runInBackground && timeout > 0 {
+			commandCtx, cancel = context.WithTimeout(commandCtx, time.Duration(timeout)*time.Second)
+		}
+		wrappedExec := func(ctx context.Context, stdout, stderr io.Writer) error {
+			defer cancel()
+			return execFn(ctx, stdout, stderr)
+		}
+		bgShell, err := bgManager.StartFunc(commandCtx, scope, execWorkingDir, command, description, maxBackgroundJobs, sh, wrappedExec)
 		if err != nil {
-			return fantasy.NewTextErrorResponse("Failed to start background shell: " + err.Error()), nil
+			cancel()
+		}
+		return bgShell, err
+	}
+
+	if runInBackground {
+		startTime := time.Now()
+		bgShell, err := start()
+		if err != nil {
+			return fantasy.NewTextErrorResponse("Failed to start background shell: " + err.Error()), false, nil
 		}
 		bgShell.MarkBackground()
 
-		// Wait a short time to detect fast failures (blocked commands,
-		// syntax errors, etc.), returning early when the command finishes
-		// or the call is cancelled. A cancelled call still reports the
-		// job, which keeps running detached.
+		// Detect fast failures without sleeping past an early exit. On caller
+		// cancellation the detached job remains available and reportable.
 		fastFailTimer := time.NewTimer(backgroundFastFailWait)
 		select {
 		case <-bgShell.Done():
@@ -470,49 +515,31 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 		fastFailTimer.Stop()
 		stdout, stderr, done, execErr := bgShell.GetOutput()
 		if done {
-			// Command failed or completed very quickly
 			bgManager.Remove(bgShell.ID)
-
-			stdout = formatOutput(ctx, stdout, stderr, execErr, spillDir)
-
-			metadata := BashResponseMetadata{
-				StartTime:        startTime.UnixMilli(),
-				EndTime:          time.Now().UnixMilli(),
-				Description:      params.Description,
-				Background:       params.RunInBackground,
-				WorkingDirectory: bgShell.WorkingDir,
-			}
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(bashOutput(stdout, bgShell.WorkingDir)), metadata), nil
+			return completedCommandResponse(ctx, bgShell, startTime, stdout, stderr, execErr, spillDir, description, true), true, nil
 		}
 
-		// Still running after fast-failure check - return as background job
 		jobs.watch(scope, bgShell)
 		metadata := BashResponseMetadata{
 			StartTime:        startTime.UnixMilli(),
 			EndTime:          time.Now().UnixMilli(),
-			Description:      params.Description,
+			Description:      description,
 			WorkingDirectory: bgShell.WorkingDir,
 			Background:       true,
 			ShellID:          bgShell.ID,
 		}
 		response := fmt.Sprintf("Background shell started with ID: %s\n\n%s", bgShell.ID, jobs.nextSteps())
-		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
+		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), false, nil
 	}
 
-	// Start synchronous execution with auto-background support
 	startTime := time.Now()
-
-	// Start with detached context so it can survive if moved to background
-	bgManager := shell.GetBackgroundShellManager()
-	bgShell, err := bgManager.Start(context.WithoutCancel(ctx), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
+	bgShell, err := start()
 	if err != nil {
-		return fantasy.NewTextErrorResponse("Failed to start shell: " + err.Error()), nil
+		return fantasy.NewTextErrorResponse("Failed to start shell: " + err.Error()), false, nil
 	}
 
-	// Wait for either completion, auto-background threshold, or context cancellation
-	autoBackgroundAfter := cmp.Or(params.AutoBackgroundAfter, DefaultAutoBackgroundAfter)
-	autoBackgroundThreshold := time.Duration(autoBackgroundAfter) * time.Second
-	timer := time.NewTimer(autoBackgroundThreshold)
+	autoBackgroundAfter = cmp.Or(autoBackgroundAfter, timeout, DefaultAutoBackgroundAfter)
+	timer := time.NewTimer(time.Duration(autoBackgroundAfter) * time.Second)
 	defer timer.Stop()
 	progressTicker := time.NewTicker(progressPollInterval)
 	defer progressTicker.Stop()
@@ -527,45 +554,51 @@ wait:
 		case <-progressTicker.C:
 			progress.report(bgShell)
 		case <-ctx.Done():
-			// Incoming context was cancelled before we moved to background
-			// Kill the shell and return error
-			bgManager.Kill(ctx, bgShell.ID)
-			return fantasy.ToolResponse{}, ctx.Err()
+			// The command has not been handed off, so do not orphan it.
+			_ = bgManager.Kill(context.Background(), bgShell.ID)
+			return fantasy.ToolResponse{}, false, ctx.Err()
 		}
 	}
 	stdout, stderr, done, execErr := bgShell.GetOutput()
 	if done {
-		// Command completed within threshold - return synchronously
-		// Remove from background manager since we're returning directly
-		// Don't call Kill() as it cancels the context and corrupts the exit code
 		bgManager.Remove(bgShell.ID)
-
-		stdout = formatOutput(ctx, stdout, stderr, execErr, spillDir)
-
-		metadata := BashResponseMetadata{
-			StartTime:        startTime.UnixMilli(),
-			EndTime:          time.Now().UnixMilli(),
-			Description:      params.Description,
-			Background:       params.RunInBackground,
-			WorkingDirectory: bgShell.WorkingDir,
-		}
-		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(bashOutput(stdout, bgShell.WorkingDir)), metadata), nil
+		return completedCommandResponse(ctx, bgShell, startTime, stdout, stderr, execErr, spillDir, description, false), true, nil
 	}
 
-	// Still running - keep as background job
 	bgShell.MarkBackground()
 	jobs.watch(scope, bgShell)
 	output := formatOutput(ctx, stdout, stderr, nil, spillDir)
 	metadata := BashResponseMetadata{
 		StartTime:        startTime.UnixMilli(),
 		EndTime:          time.Now().UnixMilli(),
-		Description:      params.Description,
+		Output:           output,
+		Description:      description,
 		WorkingDirectory: bgShell.WorkingDir,
 		Background:       true,
 		ShellID:          bgShell.ID,
 	}
 	response := fmt.Sprintf("Command is taking longer than expected and has been moved to background.\n\nBackground shell ID: %s\n\n%s", bgShell.ID, jobs.nextSteps())
-	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
+	if output != "" {
+		response += "\n\nOutput so far:\n\n" + output
+	}
+	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), false, nil
+}
+
+func completedCommandResponse(ctx context.Context, bgShell *shell.BackgroundShell, startTime time.Time, stdout, stderr string, execErr error, spillDir, description string, background bool) fantasy.ToolResponse {
+	output := formatOutput(ctx, stdout, stderr, execErr, spillDir)
+	metadata := BashResponseMetadata{
+		StartTime:        startTime.UnixMilli(),
+		EndTime:          time.Now().UnixMilli(),
+		Output:           output,
+		Description:      description,
+		Background:       background,
+		WorkingDirectory: bgShell.WorkingDir,
+	}
+	if output == "" {
+		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata)
+	}
+	output += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(bgShell.WorkingDir))
+	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(output), metadata)
 }
 
 // hostJob runs a command in the editor's terminal, where the user
