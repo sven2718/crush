@@ -25,18 +25,18 @@ const (
 )
 
 // toolResultsForCalls builds the tool message that must immediately follow
-// an assistant message with tool calls. toolResultsByCall holds one result
-// per call and is consumed, so a result stored alongside results for
+// an assistant message with tool calls. Results are taken from
+// toolResultsByCall and consumed, so a result stored alongside results for
 // other assistants is emitted once, next to the call that asked for it. A
 // call with no stored result gets a synthetic one; settling should have made
 // that impossible, so it is logged as a warning.
-func toolResultsForCalls(m message.Message, toolResultsByCall map[string]fantasy.ToolResultPart) fantasy.Message {
+func toolResultsForCalls(m message.Message, toolResultsByCall map[string][]fantasy.MessagePart) fantasy.Message {
 	content := make([]fantasy.MessagePart, 0, len(m.ToolCalls()))
 	for _, tc := range m.ToolCalls() {
-		result, ok := toolResultsByCall[tc.ID]
-		delete(toolResultsByCall, tc.ID)
-		if ok {
-			content = append(content, result)
+		parts := toolResultsByCall[tc.ID]
+		if len(parts) > 0 {
+			toolResultsByCall[tc.ID] = parts[1:]
+			content = append(content, parts[0])
 			continue
 		}
 		slog.Warn(

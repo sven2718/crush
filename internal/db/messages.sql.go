@@ -97,7 +97,7 @@ const getLastAssistantMessageBySession = `-- name: GetLastAssistantMessageBySess
 SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
 FROM messages
 WHERE session_id = ? AND +role = 'assistant' AND is_summary_message = 0
-ORDER BY created_at DESC
+ORDER BY created_at DESC, rowid DESC
 LIMIT 1
 `
 
@@ -164,7 +164,7 @@ SELECT m.id, m.session_id, m.role, m.parts, m.model, m.created_at, m.updated_at,
 FROM messages m
 JOIN sessions s ON s.id = m.session_id
 WHERE m.role = 'user' AND s.parent_session_id IS NULL
-ORDER BY m.created_at DESC
+ORDER BY m.created_at DESC, m.rowid DESC
 LIMIT 200
 `
 
@@ -218,9 +218,14 @@ const listMessagesBySession = `-- name: ListMessagesBySession :many
 SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
 FROM messages
 WHERE session_id = ?
-ORDER BY created_at ASC
+ORDER BY created_at ASC, rowid ASC
 `
 
+// created_at has one-second resolution (strftime('%s','now')), so ties
+// are common within a fast tool-call turn. rowid (insertion order) is the
+// true chronology and must break the ties, or tool results can surface
+// after the next assistant message and wedge the session against
+// providers that require call/result adjacency.
 func (q *Queries) ListMessagesBySession(ctx context.Context, sessionID string) ([]Message, error) {
 	rows, err := q.query(ctx, q.listMessagesBySessionStmt, listMessagesBySession, sessionID)
 	if err != nil {
@@ -323,7 +328,7 @@ const listUserMessagesBySession = `-- name: ListUserMessagesBySession :many
 SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
 FROM messages
 WHERE session_id = ? AND +role = 'user'
-ORDER BY created_at DESC
+ORDER BY created_at DESC, rowid DESC
 LIMIT 200
 `
 

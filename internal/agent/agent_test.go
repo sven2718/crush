@@ -1262,6 +1262,210 @@ func TestPreparePrompt_DropsOrphanedToolResults(t *testing.T) {
 	}
 }
 
+func TestPreparePrompt_ReusedToolCallIDAfterErrorTurn(t *testing.T) {
+	env := testEnv(t)
+	sa := testSessionAgent(env, nil, nil, "test prompt")
+	agent := sa.(*sessionAgent)
+
+	ctx := t.Context()
+	sess, err := env.sessions.Create(ctx, "test")
+	require.NoError(t, err)
+
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "hello"}},
+	})
+	require.NoError(t, err)
+
+	// Error-finished assistant that used sourcegraph_26. The assistant
+	// is stripped from the rebuilt prompt; its leftover result must
+	// not be treated as belonging to a later turn that reused the id.
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.ToolCall{ID: "sourcegraph_26", Name: "sourcegraph", Input: `{"query":"first"}`, Finished: true},
+			message.Finish{Reason: message.FinishReasonError, Message: "Provider Error"},
+		},
+	})
+	require.NoError(t, err)
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.Tool,
+		Parts: []message.ContentPart{
+			message.ToolResult{ToolCallID: "sourcegraph_26", Name: "sourcegraph", Content: "first result", IsError: true},
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.ToolCall{ID: "sourcegraph_26", Name: "sourcegraph", Input: `{"query":"retry"}`, Finished: true},
+			message.Finish{Reason: message.FinishReasonToolUse},
+		},
+	})
+	require.NoError(t, err)
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.Tool,
+		Parts: []message.ContentPart{
+			message.ToolResult{ToolCallID: "sourcegraph_26", Name: "sourcegraph", Content: "retry result"},
+		},
+	})
+	require.NoError(t, err)
+
+	msgs, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+
+	history, _ := agent.preparePrompt(msgs, true, false)
+
+	var results []string
+	var calls int
+	for _, msg := range history {
+		for _, part := range msg.Content {
+			if tc, ok := fantasy.AsMessagePart[fantasy.ToolCallPart](part); ok {
+				require.Equal(t, "sourcegraph_26", tc.ToolCallID)
+				calls++
+			}
+			if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
+				require.Equal(t, "sourcegraph_26", tr.ToolCallID)
+				if text, ok := tr.Output.(fantasy.ToolResultOutputContentText); ok {
+					results = append(results, text.Text)
+				}
+			}
+		}
+	}
+	require.Equal(t, 1, calls, "error-finished call must be stripped")
+	require.Equal(t, []string{"retry result"}, results, "leftover error result must not ride along with the reused id")
+}
+
+func TestPreparePrompt_DropsExtraResultForReusedToolCallID(t *testing.T) {
+	env := testEnv(t)
+	sa := testSessionAgent(env, nil, nil, "test prompt")
+	agent := sa.(*sessionAgent)
+
+	ctx := t.Context()
+	sess, err := env.sessions.Create(ctx, "test")
+	require.NoError(t, err)
+
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "hello"}},
+	})
+	require.NoError(t, err)
+
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.ToolCall{ID: "sourcegraph_26", Name: "sourcegraph", Input: `{"query":"ok"}`, Finished: true},
+			message.Finish{Reason: message.FinishReasonToolUse},
+		},
+	})
+	require.NoError(t, err)
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.Tool,
+		Parts: []message.ContentPart{
+			message.ToolResult{ToolCallID: "sourcegraph_26", Name: "sourcegraph", Content: "ok result"},
+		},
+	})
+	require.NoError(t, err)
+	// Leftover from a stripped error turn that reused the same id.
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.Tool,
+		Parts: []message.ContentPart{
+			message.ToolResult{ToolCallID: "sourcegraph_26", Name: "sourcegraph", Content: "stale leftover", IsError: true},
+		},
+	})
+	require.NoError(t, err)
+
+	msgs, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+
+	history, _ := agent.preparePrompt(msgs, true, false)
+
+	var results []string
+	for _, msg := range history {
+		for _, part := range msg.Content {
+			if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
+				if text, ok := tr.Output.(fantasy.ToolResultOutputContentText); ok {
+					results = append(results, text.Text)
+				}
+			}
+		}
+	}
+	require.Equal(t, []string{"ok result"}, results)
+}
+
+func TestPreparePrompt_DropsErrorTurn(t *testing.T) {
+	env := testEnv(t)
+	sa := testSessionAgent(env, nil, nil, "test prompt")
+	agent := sa.(*sessionAgent)
+
+	ctx := t.Context()
+	sess, err := env.sessions.Create(ctx, "test")
+	require.NoError(t, err)
+
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "hello"}},
+	})
+	require.NoError(t, err)
+
+	// Assistant turn that died on a provider error mid-tool-call:
+	// partial text, a tool call that never ran, and an error finish.
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "let me check"},
+			message.ToolCall{ID: "call_dead", Name: "view", Input: `{"path":"/foo"}`, Finished: true},
+			message.Finish{Reason: message.FinishReasonError, Message: "Too Many Requests"},
+		},
+	})
+	require.NoError(t, err)
+
+	// The synthetic error result that closed the dead tool call.
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.Tool,
+		Parts: []message.ContentPart{
+			message.ToolResult{ToolCallID: "call_dead", Name: "view", Content: "There was an error while executing the tool", IsError: true},
+		},
+	})
+	require.NoError(t, err)
+
+	msgs, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+
+	// The failed turn is a legal resume target.
+	require.NoError(t, validateResumeTarget(msgs))
+
+	history, _ := agent.preparePrompt(msgs, true, false)
+
+	// The error-finished assistant and its orphaned error result must
+	// not reach the provider: only user messages (the todo reminder and
+	// the real prompt) remain, and the history ends on a user message
+	// so fantasy accepts a prompt-less resume stream.
+	for _, msg := range history {
+		require.Equal(t, fantasy.MessageRoleUser, msg.Role, "unexpected %s message in retried history", msg.Role)
+		for _, part := range msg.Content {
+			if tp, ok := fantasy.AsMessagePart[fantasy.TextPart](part); ok {
+				require.NotContains(t, tp.Text, "let me check")
+			}
+		}
+	}
+	require.Equal(t, fantasy.MessageRoleUser, history[len(history)-1].Role)
+
+	// A turn that completed normally is not a resume target.
+	_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "done"},
+			message.Finish{Reason: message.FinishReasonEndTurn},
+		},
+	})
+	require.NoError(t, err)
+	msgs, err = env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	require.ErrorIs(t, validateResumeTarget(msgs), ErrNoFailedTurn)
+}
+
 func TestWorkaroundProviderMediaLimitations_TextOnlyModel(t *testing.T) {
 	env := testEnv(t)
 	sa := testSessionAgent(env, nil, nil, "test prompt")
@@ -1444,6 +1648,62 @@ func TestWorkaroundProviderMediaLimitations_AnthropicProvider(t *testing.T) {
 	media, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentMedia](tr.Output)
 	require.True(t, ok)
 	require.Equal(t, "image/png", media.MediaType)
+}
+
+func TestWorkaroundProviderMediaLimitations_ParallelBatchKeepsToolRunContiguous(t *testing.T) {
+	env := testEnv(t)
+	sa := testSessionAgent(env, nil, nil, "test prompt")
+	agent := sa.(*sessionAgent)
+
+	pngBase64 := base64.StdEncoding.EncodeToString([]byte("fake-png-data"))
+	mediaResult := func(id string) fantasy.Message {
+		return fantasy.Message{
+			Role: fantasy.MessageRoleTool,
+			Content: []fantasy.MessagePart{
+				fantasy.ToolResultPart{
+					ToolCallID: id,
+					Output:     fantasy.ToolResultOutputContentMedia{Data: pngBase64, MediaType: "image/png"},
+				},
+			},
+		}
+	}
+	textResult := func(id string) fantasy.Message {
+		return fantasy.Message{
+			Role: fantasy.MessageRoleTool,
+			Content: []fantasy.MessagePart{
+				fantasy.ToolResultPart{
+					ToolCallID: id,
+					Output:     fantasy.ToolResultOutputContentText{Text: "ok"},
+				},
+			},
+		}
+	}
+	messages := []fantasy.Message{
+		mediaResult("call_1"),
+		textResult("call_2"),
+		mediaResult("call_3"),
+		{Role: fantasy.MessageRoleUser, Content: []fantasy.MessagePart{fantasy.TextPart{Text: "next"}}},
+	}
+
+	largeModel := Model{
+		ModelCfg:   config.SelectedModel{Provider: "openai"},
+		CatwalkCfg: catwalk.Model{Capabilities: catwalk.Capabilities{Vision: true}},
+	}
+
+	result := agent.workaroundProviderMediaLimitations(messages, largeModel)
+
+	// Synthetic user messages holding media must come after the whole tool
+	// run, never between tool messages: strict chat-completions validators
+	// (OpenAI, Moonshot/Kimi) reject a user message that splits the tool
+	// messages answering a parallel tool-call batch.
+	require.Len(t, result, 6)
+	require.Equal(t, fantasy.MessageRoleTool, result[0].Role)
+	require.Equal(t, fantasy.MessageRoleTool, result[1].Role)
+	require.Equal(t, fantasy.MessageRoleTool, result[2].Role)
+	require.Equal(t, fantasy.MessageRoleUser, result[3].Role)
+	require.Equal(t, fantasy.MessageRoleUser, result[4].Role)
+	require.Equal(t, fantasy.MessageRoleUser, result[5].Role)
+	require.Equal(t, "next", result[5].Content[0].(fantasy.TextPart).Text)
 }
 
 func TestProviderRetryLogFields(t *testing.T) {

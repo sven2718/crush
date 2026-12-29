@@ -6,8 +6,13 @@ WHERE id = ? LIMIT 1;
 -- name: ListMessagesBySession :many
 SELECT *
 FROM messages
+-- created_at has one-second resolution (strftime('%s','now')), so ties
+-- are common within a fast tool-call turn. rowid (insertion order) is the
+-- true chronology and must break the ties, or tool results can surface
+-- after the next assistant message and wedge the session against
+-- providers that require call/result adjacency.
 WHERE session_id = ?
-ORDER BY created_at ASC;
+ORDER BY created_at ASC, rowid ASC;
 
 -- name: ListMessagesBySessionFromSummary :many
 -- Messages from the summary onward, which is all a compacted session sends.
@@ -66,7 +71,7 @@ WHERE session_id = ?;
 SELECT *
 FROM messages
 WHERE session_id = ? AND +role = 'user'
-ORDER BY created_at DESC
+ORDER BY created_at DESC, rowid DESC
 LIMIT 200;
 
 -- name: ListAllUserMessages :many
@@ -79,7 +84,7 @@ SELECT m.*
 FROM messages m
 JOIN sessions s ON s.id = m.session_id
 WHERE m.role = 'user' AND s.parent_session_id IS NULL
-ORDER BY m.created_at DESC
+ORDER BY m.created_at DESC, m.rowid DESC
 LIMIT 200;
 
 -- name: GetLastAssistantMessageBySession :one
@@ -88,5 +93,5 @@ LIMIT 200;
 SELECT *
 FROM messages
 WHERE session_id = ? AND +role = 'assistant' AND is_summary_message = 0
-ORDER BY created_at DESC
+ORDER BY created_at DESC, rowid DESC
 LIMIT 1;

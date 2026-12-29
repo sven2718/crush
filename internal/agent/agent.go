@@ -1561,64 +1561,107 @@ func mcpInstructions(byServer map[string]string) string {
 
 func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, supportsAudio bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {
 	var history []fantasy.Message
-	// Collect all tool call IDs present in assistant messages, then index
-	// every tool result by its call ID. Tool results are re-emitted right
-	// after the assistant message that requested them instead of at their
-	// stored position: messages can be written to a session concurrently
-	// (e.g. resuming while a tool is still running), which interleaves
-	// user messages between a tool call and its result. LLM APIs require
-	// every tool call to be followed by its results before any other
-	// message, and strict-adjacency providers (e.g. Kimi, DeepSeek) reject
-	// the request otherwise, permanently locking the session.
-	msgs = uniqueToolCallIDs(msgs)
-	knownToolCallIDs := make(map[string]struct{})
+	// Pair each tool result with a tool call of the same id: the k-th
+	// stored result for an id answers the k-th stored call for that id.
+	// Pairing runs over the stored messages BEFORE error-finished
+	// assistants are stripped below, so the synthetic error result that
+	// closed a dead call keeps its dead owner instead of riding along
+	// with a later turn that reused the id. Pairing by sequence rather
+	// than by adjacency tolerates concurrent session writes, which can
+	// store a result before (or far after) the assistant that called it.
+	callsByID := make(map[string][]string) // call id -> IDs of the assistant messages that made the call
+	resultsByID := make(map[string][]fantasy.MessagePart)
 	for _, m := range msgs {
-		if m.Role != message.Assistant {
-			continue
-		}
-		for _, tc := range m.ToolCalls() {
-			knownToolCallIDs[tc.ID] = struct{}{}
-		}
-	}
-	toolResultsByCall := make(map[string]fantasy.ToolResultPart)
-	for _, m := range msgs {
-		if m.Role != message.Tool {
-			continue
-		}
-		for _, aiMsg := range m.ToAIMessage() {
-			for _, part := range aiMsg.Content {
-				tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part)
-				if !ok {
-					// Tool-role ToAIMessage only emits ToolResultParts today;
-					// log so unexpected parts do not vanish silently.
-					slog.Warn(
-						"Dropping unexpected non-tool-result part from tool message",
-						"part_type", fmt.Sprintf("%T", part),
-					)
-					continue
-				}
-				if _, known := knownToolCallIDs[tr.ToolCallID]; !known {
-					slog.Warn(
-						"Dropping orphaned tool result with no matching tool call",
-						"tool_call_id", tr.ToolCallID,
-					)
-					continue
-				}
-				// One result per call: a real result beats an error, since the
-				// usual duplicate is a premature "interrupted" then the output.
-				if kept, seen := toolResultsByCall[tr.ToolCallID]; seen {
-					_, keptIsError := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentError](kept.Output)
-					slog.Warn("Dropping duplicate tool result", "session_id", m.SessionID,
-						"tool_call_id", tr.ToolCallID, "kept_later", keptIsError)
-					if !keptIsError {
+		switch m.Role {
+		case message.Assistant:
+			for _, tc := range m.ToolCalls() {
+				callsByID[tc.ID] = append(callsByID[tc.ID], m.ID)
+			}
+		case message.Tool:
+			for _, aiMsg := range m.ToAIMessage() {
+				for _, part := range aiMsg.Content {
+					tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part)
+					if !ok {
+						// Tool-role ToAIMessage only emits ToolResultParts today;
+						// log so unexpected parts do not vanish silently.
+						slog.Warn(
+							"Dropping unexpected non-tool-result part from tool message",
+							"part_type", fmt.Sprintf("%T", part),
+						)
 						continue
 					}
+					resultsByID[tr.ToolCallID] = append(resultsByID[tr.ToolCallID], part)
 				}
-				toolResultsByCall[tr.ToolCallID] = tr
 			}
 		}
 	}
+	// resultsAt[msgID][id] holds the results paired with the calls of
+	// that assistant message, in pairing order.
+	resultsAt := make(map[string]map[string][]fantasy.MessagePart)
+	for id, results := range resultsByID {
+		calls := callsByID[id]
+		if len(calls) == 0 {
+			slog.Warn(
+				"Dropping orphaned tool result with no matching tool call",
+				"tool_call_id", id,
+			)
+			continue
+		}
+		if len(results) > len(calls) {
+			slog.Warn(
+				"Dropping extra tool results beyond the calls they could answer",
+				"tool_call_id", id,
+				"extra", len(results)-len(calls),
+			)
+		}
+		if len(calls) == 1 && len(results) > 1 {
+			// A call can acquire a premature interrupted result and then its real
+			// output. Keep the real output; if both are errors, prefer the later
+			// one because it describes the actual tool failure.
+			kept := results[0]
+			for _, candidate := range results[1:] {
+				keptResult, keptOK := fantasy.AsMessagePart[fantasy.ToolResultPart](kept)
+				_, candidateOK := fantasy.AsMessagePart[fantasy.ToolResultPart](candidate)
+				if keptOK && candidateOK {
+					_, keptIsError := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentError](keptResult.Output)
+					if keptIsError {
+						kept = candidate
+					}
+				}
+			}
+			results = []fantasy.MessagePart{kept}
+		}
+		for k, part := range results[:min(len(results), len(calls))] {
+			owner := calls[k]
+			if resultsAt[owner] == nil {
+				resultsAt[owner] = make(map[string][]fantasy.MessagePart)
+			}
+			resultsAt[owner][id] = append(resultsAt[owner][id], part)
+		}
+	}
 
+	// Error-finished assistant messages (provider errors, rate limits,
+	// safety refusals) stay in the database and render as error banners
+	// in the UI, but are withheld from the prompt: the partial content
+	// and failure details are deployment noise that would only distract
+	// the model. Their tool calls never ran; the synthetic error results
+	// that closed those calls paired with them above and drop out here.
+	filtered := make([]message.Message, 0, len(msgs))
+	for _, m := range msgs {
+		if m.Role == message.Assistant && m.IsErrorLike() {
+			delete(resultsAt, m.ID)
+			continue
+		}
+		filtered = append(filtered, m)
+	}
+	msgs = filtered
+
+	// Emit the history. Tool results are re-emitted right after the
+	// assistant message that requested them instead of at their stored
+	// position: LLM APIs require every tool call to be followed by its
+	// results before any other message, and strict-adjacency providers
+	// (e.g. Kimi, DeepSeek) reject the request otherwise, permanently
+	// locking the session.
 	for _, m := range msgs {
 		if len(m.Parts) == 0 {
 			continue
@@ -1627,7 +1670,14 @@ func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, sup
 		if m.Role == message.Assistant && len(m.ToolCalls()) == 0 && m.Content().Text == "" && m.ReasoningContent().String() == "" {
 			continue
 		}
-		// Tool results are emitted right after their assistant message.
+		// Turn notices are already embedded in the user prompt. Manual
+		// skill activations carry their own replayable system context.
+		if m.Role == message.System {
+			if xml := m.Content().Context; strings.HasPrefix(xml, "<loaded_skills>") {
+				history = append(history, fantasy.NewSystemMessage(xml))
+			}
+			continue
+		}
 		if m.Role == message.Tool {
 			continue
 		}
@@ -1642,10 +1692,9 @@ func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, sup
 		history = append(history, aiMsgs...)
 
 		if m.Role == message.Assistant && len(m.ToolCalls()) > 0 {
-			history = append(history, toolResultsForCalls(m, toolResultsByCall))
+			history = append(history, toolResultsForCalls(m, resultsAt[m.ID]))
 		}
 	}
-
 	var files []fantasy.FilePart
 	for _, attachment := range attachments {
 		if attachment.IsText() {
@@ -1665,7 +1714,9 @@ func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, sup
 		})
 	}
 
-	return history, files
+	// Rename only after pairing, when each result immediately follows its call.
+	history = uniqueMessageToolCallIDs(history)
+	return injectMidConversationSkills(history), files
 }
 
 // sessionContext returns what a front end set for the session (see
@@ -2597,7 +2648,12 @@ func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Mes
 				textParts = append(textParts, fantasy.ToolResultPart{
 					ToolCallID: toolResult.ToolCallID,
 					Output: fantasy.ToolResultOutputContentText{
-						Text: "[Image/media content loaded - see attached file]",
+						// Keep any note the tool attached to the media
+						// (e.g. view's compression narration) visible in
+						// the placeholder text; the placeholder alone
+						// would silently drop it for non-Anthropic
+						// providers.
+						Text: mediaLoadedPlaceholder(media.Text),
 					},
 					ProviderOptions: toolResult.ProviderOptions,
 				})
@@ -2612,14 +2668,27 @@ func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Mes
 		})
 
 		if len(mediaFiles) > 0 {
-			convertedMessages = append(convertedMessages, fantasy.NewUserMessage(
+			deferredMediaUsers = append(deferredMediaUsers, fantasy.NewUserMessage(
 				"Here is the media content from the tool result:",
 				mediaFiles...,
 			))
 		}
 	}
 
+	convertedMessages = append(convertedMessages, deferredMediaUsers...)
 	return convertedMessages
+}
+
+// mediaLoadedPlaceholder is the text that stands in for a media tool
+// result when the provider needs the image moved into a synthetic user
+// message. Any note the tool attached to the media (view's compression
+// narration, an MCP server's caption) is appended so it stays visible to
+// the model.
+func mediaLoadedPlaceholder(note string) string {
+	if note == "" {
+		return "[Image/media content loaded - see attached file]"
+	}
+	return "[Image/media content loaded - see attached file]\n\n" + note
 }
 
 // publishRetrying tells observers that a failed provider request is about to
