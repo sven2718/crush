@@ -81,6 +81,11 @@ type ViewPermissionsParams struct {
 
 type ViewResourceType string
 
+// ViewContentTransformPDF marks ViewResponseMetadata.Content content
+// that came from automatic PDF text extraction rather than a literal
+// file read.
+const ViewContentTransformPDF = "pdf-text-extraction"
+
 const (
 	ViewResourceUnset ViewResourceType = ""
 	ViewResourceSkill ViewResourceType = "skill"
@@ -91,6 +96,12 @@ type ViewResponseMetadata struct {
 	ResourceType        ViewResourceType `json:"resource_type,omitempty"`
 	ResourceName        string           `json:"resource_name,omitempty"`
 	ResourceDescription string           `json:"resource_description,omitempty"`
+	// ContentTransform is non-empty when the returned content was derived
+	// from the file rather than read literally - e.g. "pdf-text-extraction"
+	// when a PDF was decoded to text server-side. Decode artifacts (garbled
+	// runs, marked page failures) reflect the extractor's limits, not
+	// necessarily the document.
+	ContentTransform string `json:"content_transform,omitempty"`
 	// Content is set only in sessions saved before the file text was kept
 	// once, in the result content; use ViewFileContent to read it.
 	Content string `json:"content,omitempty"`
@@ -299,7 +310,85 @@ func NewViewTool(
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is corrupt or not a valid image: %s", decodeErr)), nil
 				}
 
-				return fantasy.NewImageResponse(imageData, mimeType), nil
+				// Default to lossy WebP for every image we hand the
+				// model, not just oversized ones. The dominant 413/wedge
+				// pattern in long sessions is cumulative bytes from many
+				// small-enough PNGs, not single oversized images; see
+				// prepareImageForModel for the full rationale.
+				resizedData, resizedMime, note, resizeErr := prepareImageForModel(imageData, mimeType, ImagePrepOptions{
+					Format:       params.ImageFormat,
+					Quality:      params.ImageQuality,
+					MaxDimension: params.ImageMaxDimension,
+				})
+				if resizeErr != nil {
+					return fantasy.ToolResponse{}, fmt.Errorf("preparing image for model: %w", resizeErr)
+				}
+				resp := fantasy.NewImageResponse(resizedData, resizedMime)
+				if note != "" {
+					// Surface the resize/re-encode as the tool result's
+					// text so the model and the session history both
+					// record what happened.
+					resp.Content = note
+				} else if len(resizedData) > MaxViewSize {
+					// The helper passes bytes through untouched when it
+					// can't decode them; an over-budget blob like that
+					// would just become a provider-side 413, so refuse it
+					// here with a legible error instead.
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is too large (%d bytes) and could not be decoded for compression (not a valid PNG/JPEG/WebP?)", len(resizedData))), nil
+				}
+				return resp, nil
+			}
+
+			// PDFs: extract the text server-side and present it as an
+			// ordinary paged text document.  Without this, agents hit
+			// "not valid UTF-8" walls exactly where answers usually live
+			// (statements, reports, forms, fund documents).
+			if IsPDFFile(filePath) {
+				if fileInfo.Size() > maxPDFExtractBytes {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("PDF file is too large to extract (%d bytes). Maximum size is %d bytes",
+						fileInfo.Size(), maxPDFExtractBytes)), nil
+				}
+				data, readErr := readFile(ctx, filePath)
+				if readErr != nil {
+					return fantasy.ToolResponse{}, fmt.Errorf("error reading PDF file: %w", readErr)
+				}
+				text, extractErr := ExtractPDFText(data)
+				if extractErr != nil {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Could not extract text from PDF: %v", extractErr)), nil
+				}
+
+				// Page the extracted text exactly like a text file.
+				lines := strings.Split(text, "\n")
+				if params.Offset >= len(lines) {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Offset %d is beyond end of extracted text (%d lines)", params.Offset, len(lines))), nil
+				}
+				end := len(lines)
+				if params.Limit > 0 && params.Offset+params.Limit < end {
+					end = params.Offset + params.Limit
+				}
+				content := strings.Join(lines[params.Offset:end], "\n")
+				if len(content) > MaxViewSize {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Content section is too large (%d bytes). Maximum size is %d bytes",
+						len(content), MaxViewSize)), nil
+				}
+
+				output := "<file decoded-from=\"pdf\">\n"
+				output += addLineNumbers(content, params.Offset+1)
+				if end < len(lines) {
+					output += fmt.Sprintf("\n\n(Extracted text has more lines. Use 'offset' parameter to read beyond line %d)", end)
+				}
+				output += "\n</file>\n"
+				filetracker.RecordRead(ctx, sessionID, filePath)
+
+				meta := ViewResponseMetadata{
+					FilePath:         filePath,
+					Content:          content,
+					ContentTransform: ViewContentTransformPDF,
+				}
+				return fantasy.WithResponseMetadata(
+					fantasy.NewTextResponse(output),
+					meta,
+				), nil
 			}
 
 			// Read the file content

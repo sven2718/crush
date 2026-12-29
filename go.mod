@@ -16,6 +16,7 @@ require (
 	charm.land/turtle/shcoreutils v0.3.0
 	charm.land/x/nerdfont v0.1.0
 	charm.land/x/vcr v0.1.1
+	github.com/AbdullahAlzariqi/pdf v1.0.1
 	github.com/JohannesKaufmann/html-to-markdown v1.6.0
 	github.com/MakeNowJust/heredoc v1.0.0
 	github.com/Microsoft/go-winio v0.6.4
