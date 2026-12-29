@@ -18,6 +18,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/session"
 )
 
 //go:embed templates/agent_dispatch_tool.md
@@ -181,10 +182,11 @@ type dispatchedAgent struct {
 	inline  bool
 	outcome runOutcome
 
-	// rolledUpCost is the child session's cumulative cost already added to
-	// the parent. Each run rolls up only what it spent since, since the
-	// child's own total is cumulative across every turn.
-	rolledUpCost atomic.Uint64
+	// rolledUpCost and rolledUpUsage are the child session's cumulative
+	// accounting already added to the parent. Each run rolls up only deltas.
+	rolledUpCost  atomic.Uint64
+	rollupMu      sync.Mutex
+	rolledUpUsage map[string]session.ModelUsage
 }
 
 // runOutcome is what one run of a subagent returned.
@@ -598,20 +600,80 @@ func (c *coordinator) reopen(entry *dispatchedAgent, prompt string, agent Sessio
 // rollUpDispatchCost adds what a subagent spent since the last roll-up to
 // its parent session.
 func (c *coordinator) rollUpDispatchCost(ctx context.Context, entry *dispatchedAgent) {
+	entry.rollupMu.Lock()
+	defer entry.rollupMu.Unlock()
+
 	child, err := c.sessions.Get(ctx, entry.SessionID)
 	if err != nil {
 		return
 	}
 	previous := math.Float64frombits(entry.rolledUpCost.Load())
 	delta := child.Cost - previous
-	if delta <= 0 {
+	usage := delegatedUsage(child, entry.rolledUpUsage)
+	if delta == 0 && len(usage) == 0 {
 		return
 	}
-	if _, err := c.sessions.AddCost(ctx, entry.ParentSessionID, delta); err != nil {
+	if _, err := c.sessions.AddUsage(ctx, entry.ParentSessionID, delta, usage); err != nil {
 		slog.Warn("Failed to roll up subagent cost", "label", entry.Label, "error", err)
 		return
 	}
 	entry.rolledUpCost.Store(math.Float64bits(child.Cost))
+	entry.rolledUpUsage = cloneModelUsage(child.ModelUsage)
+}
+
+// A child's own calls and those it delegated both count as delegated work
+// for its parent. Subtract the last successful roll-up before combining roles.
+func delegatedUsage(child session.Session, previous map[string]session.ModelUsage) map[string]*session.ModelUsage {
+	usage := make(map[string]*session.ModelUsage)
+	for key, src := range child.ModelUsage {
+		if src == nil {
+			continue
+		}
+		prev := previous[key]
+		input := src.InputTokens - prev.InputTokens
+		output := src.OutputTokens - prev.OutputTokens
+		cacheCreate := src.CacheCreationTokens - prev.CacheCreationTokens
+		cacheRead := src.CacheReadTokens - prev.CacheReadTokens
+		reasoning := src.ReasoningTokens - prev.ReasoningTokens
+		cost := src.Cost - prev.Cost
+		if input == 0 && output == 0 && cacheCreate == 0 && cacheRead == 0 && reasoning == 0 && cost == 0 {
+			continue
+		}
+		parentKey := session.ModelUsageKey(session.ModelUsageRoleSubAgent, src.Provider, src.Model)
+		dst := usage[parentKey]
+		if dst == nil {
+			dst = &session.ModelUsage{
+				Provider:  src.Provider,
+				Model:     src.Model,
+				Role:      session.ModelUsageRoleSubAgent,
+				FirstUsed: src.FirstUsed,
+			}
+			usage[parentKey] = dst
+		}
+		dst.InputTokens += input
+		dst.OutputTokens += output
+		dst.CacheCreationTokens += cacheCreate
+		dst.CacheReadTokens += cacheRead
+		dst.ReasoningTokens += reasoning
+		dst.Cost += cost
+		if src.FirstUsed != 0 && (dst.FirstUsed == 0 || src.FirstUsed < dst.FirstUsed) {
+			dst.FirstUsed = src.FirstUsed
+		}
+		if src.LastUsed > dst.LastUsed {
+			dst.LastUsed = src.LastUsed
+		}
+	}
+	return usage
+}
+
+func cloneModelUsage(src map[string]*session.ModelUsage) map[string]session.ModelUsage {
+	clone := make(map[string]session.ModelUsage, len(src))
+	for key, usage := range src {
+		if usage != nil {
+			clone[key] = *usage
+		}
+	}
+	return clone
 }
 
 // reportDispatchResult delivers a finished subagent's output to the parent:
@@ -953,6 +1015,7 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 	// billed for all of it during the original run, so starting from zero
 	// would bill the whole total a second time.
 	entry.rolledUpCost.Store(math.Float64bits(child.Cost))
+	entry.rolledUpUsage = cloneModelUsage(child.ModelUsage)
 
 	c.dispatchMu.Lock()
 	defer c.dispatchMu.Unlock()

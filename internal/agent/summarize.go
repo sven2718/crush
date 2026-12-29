@@ -359,9 +359,20 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		overrideCost = hyperCost
 	}
 	// The request is paid for from here on, whatever becomes of its checkpoint.
-	cost := a.billUsage(largeModel, sessionID, resp.TotalUsage, overrideCost, false)
-	if _, err := a.sessions.AddCost(context.WithoutCancel(ctx), sessionID, cost); err != nil {
-		slog.Error("Failed to record the cost of compacting", "session_id", sessionID, "cost", cost, "error", err)
+	current, err := a.sessions.Get(ctx, sessionID)
+	if err != nil {
+		return compaction.Preview{}, fmt.Errorf("failed to get session for compaction usage: %w", err)
+	}
+	cost := a.updateSessionUsage(largeModel, &current, resp.TotalUsage, overrideCost, false)
+	usage := newMainModelUsage(largeModel, resp.TotalUsage, cost)
+	if _, err := a.sessions.AddUsage(context.WithoutCancel(ctx), sessionID, cost, usage); err != nil {
+		slog.Error("Failed to record the usage of compacting", "session_id", sessionID, "cost", cost, "error", err)
+	}
+	if !usageIsZero(resp.TotalUsage) {
+		summaryMessage.Usage = measuredMessageUsage(resp.TotalUsage, cost)
+		if err := a.messages.Update(ctx, summaryMessage); err != nil {
+			return compaction.Preview{}, err
+		}
 	}
 
 	// A compaction summary that stopped short is the record the session

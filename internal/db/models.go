@@ -47,6 +47,12 @@ type Message struct {
 	FinishedAt              sql.NullInt64   `json:"finished_at"`
 	Provider                sql.NullString  `json:"provider"`
 	IsSummaryMessage        int64           `json:"is_summary_message"`
+	InputTokens             sql.NullInt64   `json:"input_tokens"`
+	OutputTokens            sql.NullInt64   `json:"output_tokens"`
+	ReasoningTokens         sql.NullInt64   `json:"reasoning_tokens"`
+	CacheCreationTokens     sql.NullInt64   `json:"cache_creation_tokens"`
+	CacheReadTokens         sql.NullInt64   `json:"cache_read_tokens"`
+	Cost                    sql.NullFloat64 `json:"cost"`
 	PrismModelID            sql.NullString  `json:"prism_model_id"`
 	PrismModelName          sql.NullString  `json:"prism_model_name"`
 	PrismHypercreditSavings sql.NullFloat64 `json:"prism_hypercredit_savings"`
@@ -74,6 +80,10 @@ type Session struct {
 	CreatedAt               int64          `json:"created_at"`
 	SummaryMessageID        sql.NullString `json:"summary_message_id"`
 	Todos                   sql.NullString `json:"todos"`
+	SelectedModels          sql.NullString `json:"selected_models"`
+	ModelUsage              sql.NullString `json:"model_usage"`
+	LoadedSkills            sql.NullString `json:"loaded_skills"`
+	GitStatus               sql.NullString `json:"git_status"`
 	Channel                 sql.NullString `json:"channel"`
 	SystemPrompt            sql.NullString `json:"system_prompt"`
 	SummaryCutMessageID     sql.NullString `json:"summary_cut_message_id"`

@@ -604,9 +604,27 @@ func (s *service) write(ctx context.Context, msg Message) error {
 		finishedAt.Int64 = f.Time
 		finishedAt.Valid = true
 	}
+	var inputTokens, outputTokens, reasoningTokens sql.NullInt64
+	var cacheCreationTokens, cacheReadTokens sql.NullInt64
+	var cost sql.NullFloat64
+	if u := msg.Usage; u != nil {
+		inputTokens = sql.NullInt64{Int64: u.InputTokens, Valid: true}
+		outputTokens = sql.NullInt64{Int64: u.OutputTokens, Valid: true}
+		reasoningTokens = sql.NullInt64{Int64: u.ReasoningTokens, Valid: true}
+		cacheCreationTokens = sql.NullInt64{Int64: u.CacheCreationTokens, Valid: true}
+		cacheReadTokens = sql.NullInt64{Int64: u.CacheReadTokens, Valid: true}
+		cost = sql.NullFloat64{Float64: u.Cost, Valid: true}
+	}
 	if err := s.q.UpdateMessage(ctx, db.UpdateMessageParams{
 		ID:                      msg.ID,
 		Parts:                   string(parts),
+		FinishedAt:              finishedAt,
+		InputTokens:             inputTokens,
+		OutputTokens:            outputTokens,
+		ReasoningTokens:         reasoningTokens,
+		CacheCreationTokens:     cacheCreationTokens,
+		CacheReadTokens:         cacheReadTokens,
+		Cost:                    cost,
 		ModelName:               sql.NullString{String: msg.ModelName, Valid: msg.ModelName != ""},
 		PrismModelID:            sql.NullString{String: msg.PrismModelID, Valid: msg.PrismModelID != ""},
 		PrismModelName:          sql.NullString{String: msg.PrismModelName, Valid: msg.PrismModelName != ""},
@@ -614,7 +632,6 @@ func (s *service) write(ctx context.Context, msg Message) error {
 		PrismModelEffortName:    sql.NullString{String: msg.PrismModelEffortName, Valid: msg.PrismModelEffortName != ""},
 		PrismHypercreditSavings: nullableFloat(msg.PrismHypercreditSavings),
 		PrismDollarSavings:      nullableFloat(msg.PrismDollarSavings),
-		FinishedAt:              finishedAt,
 	}); err != nil {
 		return err
 	}
@@ -768,6 +785,18 @@ func (s *service) fromDBItem(item db.Message) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
+	var usage *Usage
+	if item.InputTokens.Valid || item.OutputTokens.Valid || item.ReasoningTokens.Valid ||
+		item.CacheCreationTokens.Valid || item.CacheReadTokens.Valid || item.Cost.Valid {
+		usage = &Usage{
+			InputTokens:         item.InputTokens.Int64,
+			OutputTokens:        item.OutputTokens.Int64,
+			ReasoningTokens:     item.ReasoningTokens.Int64,
+			CacheCreationTokens: item.CacheCreationTokens.Int64,
+			CacheReadTokens:     item.CacheReadTokens.Int64,
+			Cost:                item.Cost.Float64,
+		}
+	}
 	return Message{
 		ID:                      item.ID,
 		SessionID:               item.SessionID,
@@ -776,6 +805,7 @@ func (s *service) fromDBItem(item db.Message) (Message, error) {
 		Model:                   item.Model.String,
 		ModelName:               item.ModelName.String,
 		Provider:                item.Provider.String,
+		Usage:                   usage,
 		CreatedAt:               item.CreatedAt,
 		UpdatedAt:               item.UpdatedAt,
 		IsSummaryMessage:        item.IsSummaryMessage != 0,

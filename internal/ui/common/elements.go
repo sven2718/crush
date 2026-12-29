@@ -145,22 +145,37 @@ func formatTokensAndCost(t *styles.Styles, tokens, contextWindow int64, cost flo
 		formattedTokens = strings.Replace(formattedTokens, ".0M", "M", 1)
 	}
 
-	var percentage float64
-	if contextWindow > 0 {
-		percentage = (float64(tokens) / float64(contextWindow)) * 100
+	// Adaptive precision: cheap models (e.g. DeepSeek at ~$0.30/M tokens) often
+	// land a whole session at sub-cent cost, which previously always rendered
+	// as "$0.00" with a plain "%.2f". Show enough decimals that the first
+	// few significant digits are always visible.
+	var costFmt string
+	switch {
+	case cost == 0:
+		costFmt = "$0.00"
+	case cost < 0.01:
+		costFmt = fmt.Sprintf("$%.4f", cost)
+	case cost < 1:
+		costFmt = fmt.Sprintf("$%.3f", cost)
+	default:
+		costFmt = fmt.Sprintf("$%.2f", cost)
 	}
-
-	formattedCost := t.ModelInfo.Cost.Render(fmt.Sprintf("$%.2f", cost))
-
+	formattedCost := t.ModelInfo.Cost.Render(costFmt)
 	formattedTokens = t.ModelInfo.TokenCount.Render(fmt.Sprintf("(%s)", formattedTokens))
-	percentageText := fmt.Sprintf("%d%%", int(percentage))
-	if estimated {
-		percentageText = "~" + percentageText
-	}
-	formattedPercentage := t.ModelInfo.TokenPercentage.Render(percentageText)
-	formattedTokens = fmt.Sprintf("%s %s", formattedPercentage, formattedTokens)
-	if percentage > 80 {
-		formattedTokens = fmt.Sprintf("%s %s", nerdfont.Glyph(styles.LSPWarningIcon, "W"), formattedTokens)
+
+	// Models without a declared context window show token counts but no
+	// percentage. Estimated usage is marked as approximate.
+	if contextWindow > 0 {
+		percentage := (float64(tokens) / float64(contextWindow)) * 100
+		percentageText := fmt.Sprintf("%d%%", int(percentage))
+		if estimated {
+			percentageText = "~" + percentageText
+		}
+		formattedPercentage := t.ModelInfo.TokenPercentage.Render(percentageText)
+		formattedTokens = fmt.Sprintf("%s %s", formattedPercentage, formattedTokens)
+		if percentage > 80 {
+			formattedTokens = fmt.Sprintf("%s %s", nerdfont.Glyph(styles.LSPWarningIcon, "W"), formattedTokens)
+		}
 	}
 
 	return fmt.Sprintf("%s %s", formattedTokens, formattedCost)

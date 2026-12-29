@@ -25,7 +25,7 @@ INSERT INTO messages (
 ) VALUES (
     ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s', 'now'), strftime('%s', 'now')
 )
-RETURNING id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
+RETURNING id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, input_tokens, output_tokens, reasoning_tokens, cache_creation_tokens, cache_read_tokens, cost, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
 `
 
 type CreateMessageParams struct {
@@ -62,6 +62,12 @@ func (q *Queries) CreateMessage(ctx context.Context, arg CreateMessageParams) (M
 		&i.FinishedAt,
 		&i.Provider,
 		&i.IsSummaryMessage,
+		&i.InputTokens,
+		&i.OutputTokens,
+		&i.ReasoningTokens,
+		&i.CacheCreationTokens,
+		&i.CacheReadTokens,
+		&i.Cost,
 		&i.PrismModelID,
 		&i.PrismModelName,
 		&i.PrismHypercreditSavings,
@@ -94,7 +100,7 @@ func (q *Queries) DeleteSessionMessages(ctx context.Context, sessionID string) e
 }
 
 const getLastAssistantMessageBySession = `-- name: GetLastAssistantMessageBySession :one
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, input_tokens, output_tokens, reasoning_tokens, cache_creation_tokens, cache_read_tokens, cost, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
 FROM messages
 WHERE session_id = ? AND +role = 'assistant' AND is_summary_message = 0
 ORDER BY created_at DESC, rowid DESC
@@ -117,6 +123,12 @@ func (q *Queries) GetLastAssistantMessageBySession(ctx context.Context, sessionI
 		&i.FinishedAt,
 		&i.Provider,
 		&i.IsSummaryMessage,
+		&i.InputTokens,
+		&i.OutputTokens,
+		&i.ReasoningTokens,
+		&i.CacheCreationTokens,
+		&i.CacheReadTokens,
+		&i.Cost,
 		&i.PrismModelID,
 		&i.PrismModelName,
 		&i.PrismHypercreditSavings,
@@ -129,7 +141,7 @@ func (q *Queries) GetLastAssistantMessageBySession(ctx context.Context, sessionI
 }
 
 const getMessage = `-- name: GetMessage :one
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, input_tokens, output_tokens, reasoning_tokens, cache_creation_tokens, cache_read_tokens, cost, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
 FROM messages
 WHERE id = ? LIMIT 1
 `
@@ -148,6 +160,12 @@ func (q *Queries) GetMessage(ctx context.Context, id string) (Message, error) {
 		&i.FinishedAt,
 		&i.Provider,
 		&i.IsSummaryMessage,
+		&i.InputTokens,
+		&i.OutputTokens,
+		&i.ReasoningTokens,
+		&i.CacheCreationTokens,
+		&i.CacheReadTokens,
+		&i.Cost,
 		&i.PrismModelID,
 		&i.PrismModelName,
 		&i.PrismHypercreditSavings,
@@ -160,7 +178,7 @@ func (q *Queries) GetMessage(ctx context.Context, id string) (Message, error) {
 }
 
 const listAllUserMessages = `-- name: ListAllUserMessages :many
-SELECT m.id, m.session_id, m.role, m.parts, m.model, m.created_at, m.updated_at, m.finished_at, m.provider, m.is_summary_message, m.prism_model_id, m.prism_model_name, m.prism_hypercredit_savings, m.prism_dollar_savings, m.model_name, m.prism_model_effort_id, m.prism_model_effort_name
+SELECT m.id, m.session_id, m.role, m.parts, m.model, m.created_at, m.updated_at, m.finished_at, m.provider, m.is_summary_message, m.input_tokens, m.output_tokens, m.reasoning_tokens, m.cache_creation_tokens, m.cache_read_tokens, m.cost, m.prism_model_id, m.prism_model_name, m.prism_hypercredit_savings, m.prism_dollar_savings, m.model_name, m.prism_model_effort_id, m.prism_model_effort_name
 FROM messages m
 JOIN sessions s ON s.id = m.session_id
 WHERE m.role = 'user' AND s.parent_session_id IS NULL
@@ -193,6 +211,12 @@ func (q *Queries) ListAllUserMessages(ctx context.Context) ([]Message, error) {
 			&i.FinishedAt,
 			&i.Provider,
 			&i.IsSummaryMessage,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ReasoningTokens,
+			&i.CacheCreationTokens,
+			&i.CacheReadTokens,
+			&i.Cost,
 			&i.PrismModelID,
 			&i.PrismModelName,
 			&i.PrismHypercreditSavings,
@@ -215,7 +239,7 @@ func (q *Queries) ListAllUserMessages(ctx context.Context) ([]Message, error) {
 }
 
 const listMessagesBySession = `-- name: ListMessagesBySession :many
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, input_tokens, output_tokens, reasoning_tokens, cache_creation_tokens, cache_read_tokens, cost, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
 FROM messages
 WHERE session_id = ?
 ORDER BY created_at ASC, rowid ASC
@@ -246,6 +270,12 @@ func (q *Queries) ListMessagesBySession(ctx context.Context, sessionID string) (
 			&i.FinishedAt,
 			&i.Provider,
 			&i.IsSummaryMessage,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ReasoningTokens,
+			&i.CacheCreationTokens,
+			&i.CacheReadTokens,
+			&i.Cost,
 			&i.PrismModelID,
 			&i.PrismModelName,
 			&i.PrismHypercreditSavings,
@@ -268,7 +298,7 @@ func (q *Queries) ListMessagesBySession(ctx context.Context, sessionID string) (
 }
 
 const listMessagesBySessionFromSummary = `-- name: ListMessagesBySessionFromSummary :many
-SELECT m.id, m.session_id, m.role, m.parts, m.model, m.created_at, m.updated_at, m.finished_at, m.provider, m.is_summary_message, m.prism_model_id, m.prism_model_name, m.prism_hypercredit_savings, m.prism_dollar_savings, m.model_name, m.prism_model_effort_id, m.prism_model_effort_name
+SELECT m.id, m.session_id, m.role, m.parts, m.model, m.created_at, m.updated_at, m.finished_at, m.provider, m.is_summary_message, m.input_tokens, m.output_tokens, m.reasoning_tokens, m.cache_creation_tokens, m.cache_read_tokens, m.cost, m.prism_model_id, m.prism_model_name, m.prism_hypercredit_savings, m.prism_dollar_savings, m.model_name, m.prism_model_effort_id, m.prism_model_effort_name
 FROM messages m
 WHERE m.session_id = ?
   AND m.created_at >= (SELECT s.created_at FROM messages s WHERE s.id = ?)
@@ -303,6 +333,12 @@ func (q *Queries) ListMessagesBySessionFromSummary(ctx context.Context, arg List
 			&i.FinishedAt,
 			&i.Provider,
 			&i.IsSummaryMessage,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ReasoningTokens,
+			&i.CacheCreationTokens,
+			&i.CacheReadTokens,
+			&i.Cost,
 			&i.PrismModelID,
 			&i.PrismModelName,
 			&i.PrismHypercreditSavings,
@@ -325,7 +361,7 @@ func (q *Queries) ListMessagesBySessionFromSummary(ctx context.Context, arg List
 }
 
 const listUserMessagesBySession = `-- name: ListUserMessagesBySession :many
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, input_tokens, output_tokens, reasoning_tokens, cache_creation_tokens, cache_read_tokens, cost, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
 FROM messages
 WHERE session_id = ? AND +role = 'user'
 ORDER BY created_at DESC, rowid DESC
@@ -354,6 +390,12 @@ func (q *Queries) ListUserMessagesBySession(ctx context.Context, sessionID strin
 			&i.FinishedAt,
 			&i.Provider,
 			&i.IsSummaryMessage,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ReasoningTokens,
+			&i.CacheCreationTokens,
+			&i.CacheReadTokens,
+			&i.Cost,
 			&i.PrismModelID,
 			&i.PrismModelName,
 			&i.PrismHypercreditSavings,
@@ -387,6 +429,12 @@ SET
     prism_hypercredit_savings = ?,
     prism_dollar_savings = ?,
     finished_at = ?,
+    input_tokens = ?,
+    output_tokens = ?,
+    reasoning_tokens = ?,
+    cache_creation_tokens = ?,
+    cache_read_tokens = ?,
+    cost = ?,
     updated_at = strftime('%s', 'now')
 WHERE id = ?
 `
@@ -401,6 +449,12 @@ type UpdateMessageParams struct {
 	PrismHypercreditSavings sql.NullFloat64 `json:"prism_hypercredit_savings"`
 	PrismDollarSavings      sql.NullFloat64 `json:"prism_dollar_savings"`
 	FinishedAt              sql.NullInt64   `json:"finished_at"`
+	InputTokens             sql.NullInt64   `json:"input_tokens"`
+	OutputTokens            sql.NullInt64   `json:"output_tokens"`
+	ReasoningTokens         sql.NullInt64   `json:"reasoning_tokens"`
+	CacheCreationTokens     sql.NullInt64   `json:"cache_creation_tokens"`
+	CacheReadTokens         sql.NullInt64   `json:"cache_read_tokens"`
+	Cost                    sql.NullFloat64 `json:"cost"`
 	ID                      string          `json:"id"`
 }
 
@@ -415,6 +469,12 @@ func (q *Queries) UpdateMessage(ctx context.Context, arg UpdateMessageParams) er
 		arg.PrismHypercreditSavings,
 		arg.PrismDollarSavings,
 		arg.FinishedAt,
+		arg.InputTokens,
+		arg.OutputTokens,
+		arg.ReasoningTokens,
+		arg.CacheCreationTokens,
+		arg.CacheReadTokens,
+		arg.Cost,
 		arg.ID,
 	)
 	return err

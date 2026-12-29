@@ -203,6 +203,18 @@ func (m *Message) ShellCommands() []ShellCommand {
 	return cmds
 }
 
+// Usage records the provider-reported token counts and computed cost
+// of the single LLM call that produced the message. Nil means no measured
+// data; fallback estimates are deliberately never persisted.
+type Usage struct {
+	InputTokens         int64
+	OutputTokens        int64
+	ReasoningTokens     int64
+	CacheCreationTokens int64
+	CacheReadTokens     int64
+	Cost                float64
+}
+
 // SubAgentReport stores the result a detached subagent or a finished
 // background job reported back, as a distinct content part so the UI can
 // render it as a report rather than as something the user typed. A set Job
@@ -336,6 +348,7 @@ type Message struct {
 	Model                   string
 	ModelName               string
 	Provider                string
+	Usage                   *Usage
 	CreatedAt               int64
 	UpdatedAt               int64
 	IsSummaryMessage        bool

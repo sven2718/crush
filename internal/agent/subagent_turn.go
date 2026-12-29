@@ -68,7 +68,7 @@ func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string)
 		return SessionAgentCall{}, errModelProviderNotConfigured
 	}
 
-	opts := getProviderOptions(model, providerCfg)
+	opts := getProviderOptions(model, providerCfg, sessionID)
 	injectOpenrouterSessionID(opts, sessionID)
 
 	return SessionAgentCall{
@@ -263,7 +263,13 @@ func (c *coordinator) subAgentTurnResponse(ctx context.Context, agent SessionAge
 		}
 		return fantasy.NewTextErrorResponse(withLastWords(subAgentStoppedMessage(stop, label), last)), continuable
 	default:
-		return subAgentResponse(turn), false
+		resp := subAgentResponse(turn)
+		if resp.IsError && resp.Content == subAgentNoOutput && turn.result != nil {
+			if salvage := c.salvageSubAgentOutput(ctx, sessionID); salvage != "" {
+				return fantasy.NewTextResponse(salvage), false
+			}
+		}
+		return resp, false
 	}
 }
 
@@ -357,7 +363,7 @@ func (c *coordinator) updateParentSessionCost(ctx context.Context, childSessionI
 		return fmt.Errorf("get child session: %w", err)
 	}
 
-	if _, err := c.sessions.AddCost(ctx, parentSessionID, childSession.Cost); err != nil {
+	if _, err := c.sessions.AddUsage(ctx, parentSessionID, childSession.Cost, delegatedUsage(childSession, nil)); err != nil {
 		return fmt.Errorf("add cost to parent session: %w", err)
 	}
 	return nil

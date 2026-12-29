@@ -53,6 +53,12 @@ SET
     prism_hypercredit_savings = ?,
     prism_dollar_savings = ?,
     finished_at = ?,
+    input_tokens = ?,
+    output_tokens = ?,
+    reasoning_tokens = ?,
+    cache_creation_tokens = ?,
+    cache_read_tokens = ?,
+    cost = ?,
     updated_at = strftime('%s', 'now')
 WHERE id = ?;
 

@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"image"
 	"slices"
+	"sort"
 	"strings"
 	"unsafe"
 
 	"charm.land/lipgloss/v2"
 	mcp "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/logo"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -64,6 +66,124 @@ func (m *UI) modelInfo(width int) string {
 		modelName = model.CatwalkCfg.Name
 	}
 	return common.ModelInfo(m.com.Styles, modelName, providerName, reasoningInfo, modelContext, width, m.hyperCredits, m.usageForCurrentModel())
+}
+
+// modelUsageBreakdown renders the per-(role, model) spend rows directly
+// under the active-model block.  The current active model gets the
+// headline numbers from `m.session.Cost` etc.; this section keeps the
+// older rows alive when the user switches models mid-session, and
+// surfaces the sub-agent spend the sub-agent override config makes
+// possible.  Renders nothing when there is no usage to show.
+func (m *UI) modelUsageBreakdown(width int) string {
+	if m.session == nil || len(m.session.ModelUsage) == 0 {
+		return ""
+	}
+
+	// Don't bother showing a breakdown that only contains a single
+	// "main" entry matching the current active model — the headline
+	// block above already conveys the same numbers.
+	if len(m.session.ModelUsage) == 1 {
+		for _, u := range m.session.ModelUsage {
+			if u.Role == session.ModelUsageRoleMain {
+				return ""
+			}
+		}
+	}
+
+	entries := make([]*session.ModelUsage, 0, len(m.session.ModelUsage))
+	for _, u := range m.session.ModelUsage {
+		entries = append(entries, u)
+	}
+	// Stable ordering: main first, then subagent; within each group,
+	// chronological by first appearance, then by provider/model so
+	// snapshots with the same first-use timestamp stay deterministic.
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a.Role != b.Role {
+			return a.Role == session.ModelUsageRoleMain
+		}
+		if a.FirstUsed != b.FirstUsed {
+			return a.FirstUsed < b.FirstUsed
+		}
+		if a.Provider != b.Provider {
+			return a.Provider < b.Provider
+		}
+		return a.Model < b.Model
+	})
+
+	t := m.com.Styles
+	header := t.ModelInfo.Reasoning.Render("Usage by model")
+	parts := []string{header}
+
+	for _, u := range entries {
+		// Role tag is intentionally short ("main"/"sub") because the
+		// sidebar is narrow.
+		roleTag := "main"
+		if u.Role == session.ModelUsageRoleSubAgent {
+			roleTag = "sub"
+		}
+		// Prefer the catwalk display name when we can find one; falls
+		// back to the raw model id (which is usually still readable).
+		display := u.Model
+		if pcfg, ok := m.com.Config().Providers.Get(u.Provider); ok {
+			for _, mm := range pcfg.Models {
+				if mm.ID == u.Model && mm.Name != "" {
+					display = mm.Name
+					break
+				}
+			}
+		}
+		head := fmt.Sprintf("  %s · %s", roleTag, display)
+		head = lipgloss.NewStyle().Width(width).Render(head)
+		stats := fmt.Sprintf("       %s %s",
+			formatCompactTokens(u.InputTokens+u.OutputTokens+u.CacheReadTokens),
+			formatCompactCost(u.Cost),
+		)
+		statsStyled := t.ModelInfo.TokenCount.Render(stats)
+		parts = append(parts, head, statsStyled)
+	}
+	return lipgloss.NewStyle().Width(width).Render(
+		lipgloss.JoinVertical(lipgloss.Left, parts...),
+	)
+}
+
+// formatCompactTokens renders a cumulative token count with K/M
+// suffixes; mirrors common.formatTokensAndCost's number formatting
+// without the context-window percentage (which makes no sense across
+// multiple models, each of which has its own window).
+func formatCompactTokens(tokens int64) string {
+	switch {
+	case tokens >= 1_000_000:
+		s := fmt.Sprintf("%.1fM", float64(tokens)/1_000_000)
+		if len(s) > 3 && s[len(s)-3:] == ".0M" {
+			s = s[:len(s)-3] + "M"
+		}
+		return s
+	case tokens >= 1_000:
+		s := fmt.Sprintf("%.1fK", float64(tokens)/1_000)
+		if len(s) > 3 && s[len(s)-3:] == ".0K" {
+			s = s[:len(s)-3] + "K"
+		}
+		return s
+	default:
+		return fmt.Sprintf("%d", tokens)
+	}
+}
+
+// formatCompactCost mirrors the adaptive-precision rule from
+// common.formatTokensAndCost so a $0.0001 deepseek line and a $1.23
+// opus line read consistently across the breakdown.
+func formatCompactCost(cost float64) string {
+	switch {
+	case cost == 0:
+		return "$0.00"
+	case cost < 0.01:
+		return fmt.Sprintf("$%.4f", cost)
+	case cost < 1:
+		return fmt.Sprintf("$%.3f", cost)
+	default:
+		return fmt.Sprintf("$%.2f", cost)
+	}
 }
 
 // sidebarFilesKey identifies the inputs of a rendered sidebar files section.
@@ -179,8 +299,11 @@ func (m *UI) updateSidebarScrollState() {
 		cwd,
 		"",
 		m.modelInfo(contentWidth),
-		"",
 	}
+	if breakdown := m.modelUsageBreakdown(contentWidth); breakdown != "" {
+		sections = append(sections, "", breakdown)
+	}
+	sections = append(sections, "")
 	subAgents := m.subAgentStatuses()
 	if subAgentSection := m.subAgentsInfo(subAgents, contentWidth, len(subAgents), true); subAgentSection != "" {
 		sections = append(sections, subAgentSection, "")

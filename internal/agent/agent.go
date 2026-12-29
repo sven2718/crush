@@ -874,7 +874,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 		return nil, err
 	}
 	if call.Model.Model == nil {
-		call.Model = a.models().Large
+		call.Model = a.modelsFor(call.SessionID).Large
 	}
 	ctx = a.withRedaction(ctx)
 	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
@@ -1281,8 +1281,21 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			}
 			usage, estimated := fallbackStepUsage(stepMessages, stepResult)
 			pricingModel := a.modelForStepCost(largeModel, stepResult.ProviderMetadata)
-			a.updateSessionUsage(pricingModel, &updatedSession, usage, a.openrouterCost(stepResult.ProviderMetadata), estimated)
-			_, sessionErr := a.sessions.Save(ctx, updatedSession)
+			cost := a.updateSessionUsage(pricingModel, &updatedSession, usage, a.openrouterCost(stepResult.ProviderMetadata), estimated)
+			var usageDelta map[string]*session.ModelUsage
+			if !estimated {
+				usageDelta = newMainModelUsage(pricingModel, usage, cost)
+				if !usageIsZero(usage) {
+					currentAssistant.Usage = measuredMessageUsage(usage, cost)
+				}
+			}
+			_, sessionErr := a.sessions.AddUsage(ctx, call.SessionID, cost, usageDelta)
+			if sessionErr != nil {
+				return sessionErr
+			}
+			// AddUsage is deliberately delta-only. Persist the absolute context
+			// counters and estimated marker separately without replacing costs.
+			updatedSession, sessionErr = a.sessions.SaveCheckpoint(ctx, updatedSession)
 			if sessionErr != nil {
 				return sessionErr
 			}
@@ -2168,29 +2181,73 @@ func usageCost(pricing catwalk.Pricing, usage fantasy.Usage) float64 {
 		pricing.Output/1e6*float64(usage.OutputTokens)
 }
 
-func (a *sessionAgent) updateSessionUsage(model Model, session *session.Session, usage fantasy.Usage, overrideCost *float64, estimated bool) {
-	if !usageIsZero(usage) {
-		session.EstimatedUsage = estimated
+func measuredMessageUsage(usage fantasy.Usage, cost float64) *message.Usage {
+	return &message.Usage{
+		InputTokens:         usage.InputTokens,
+		OutputTokens:        usage.OutputTokens,
+		ReasoningTokens:     usage.ReasoningTokens,
+		CacheCreationTokens: usage.CacheCreationTokens,
+		CacheReadTokens:     usage.CacheReadTokens,
+		Cost:                cost,
 	}
-	session.Cost += a.billUsage(model, session.ID, usage, overrideCost, estimated)
-	updateSessionTokenCounters(session, usage)
 }
 
-// billUsage reports a request's usage and returns what it costs the session.
-func (a *sessionAgent) billUsage(model Model, sessionID string, usage fantasy.Usage, overrideCost *float64, estimated bool) float64 {
+func newMainModelUsage(model Model, usage fantasy.Usage, cost float64) map[string]*session.ModelUsage {
+	if usageIsZero(usage) {
+		return nil
+	}
+	now := time.Now().Unix()
+	key := session.ModelUsageKey(session.ModelUsageRoleMain, model.ModelCfg.Provider, model.ModelCfg.Model)
+	return map[string]*session.ModelUsage{key: {
+		Provider:            model.ModelCfg.Provider,
+		Model:               model.ModelCfg.Model,
+		Role:                session.ModelUsageRoleMain,
+		InputTokens:         usage.InputTokens,
+		OutputTokens:        usage.OutputTokens,
+		CacheCreationTokens: usage.CacheCreationTokens,
+		CacheReadTokens:     usage.CacheReadTokens,
+		ReasoningTokens:     usage.ReasoningTokens,
+		Cost:                cost,
+		FirstUsed:           now,
+		LastUsed:            now,
+	}}
+}
+
+func (a *sessionAgent) updateSessionUsage(model Model, sess *session.Session, usage fantasy.Usage, overrideCost *float64, estimated bool) float64 {
+	// Only stamp the estimated flag when the call carries real
+	// data; zero-usage updates (e.g. provider stream truncation
+	// followed by a separate corrective call) must not flip the
+	// session's marker on or off.
+	if !usageIsZero(usage) {
+		sess.EstimatedUsage = estimated
+	}
+
 	cost := usageCost(model.CatwalkCfg.Pricing, usage)
 
+	// Estimated steps don't bill (we made the number up) and
+	// they don't emit an eventTokensUsed event - downstream
+	// listeners would otherwise see a spike from a guess.
+	if !estimated {
+		a.eventTokensUsed(sess.ID, model, usage, cost)
+	}
+
 	if estimated {
-		return 0
+		cost = 0
+	} else {
+		// Use override cost if available (e.g., from OpenRouter).
+		if overrideCost != nil {
+			cost = *overrideCost
+		}
+
+		// Skip cost accumulation
+		if model.FlatRate {
+			cost = 0
+		}
 	}
-	a.eventTokensUsed(sessionID, model, usage, cost)
-	if model.FlatRate {
-		return 0
-	}
-	// Prefer the cost the provider reported (e.g. OpenRouter).
-	if overrideCost != nil {
-		return *overrideCost
-	}
+
+	sess.Cost += cost
+	updateSessionTokenCounters(sess, usage)
+
 	return cost
 }
 
