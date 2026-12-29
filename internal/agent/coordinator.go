@@ -48,6 +48,7 @@ import (
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/terminal"
 	"golang.org/x/sync/errgroup"
@@ -1404,6 +1405,13 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	// weight paid on every request for no capability.
 	if c.ledger != nil && c.observesMemory(isSubAgent) {
 		allTools = append(allTools, tools.NewRecallTool(c.ledger, c.messages))
+	// The powershell tool exists only where a PowerShell interpreter does:
+	// Windows hosts with pwsh or powershell on PATH. Everywhere else the
+	// model never sees it.
+	if shell.PowerShellExe() != "" {
+		allTools = append(allTools,
+			tools.NewPowerShellTool(c.lspManager, c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.GetMaxBackgroundJobs(), jobs, c.toolProgress, c.cfg.Config().Options.BannedCommands),
+		)
 	}
 
 	// Interactive-only, and never given to subagents; effectiveToolNames

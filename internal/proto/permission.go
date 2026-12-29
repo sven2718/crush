@@ -120,7 +120,8 @@ func (p *CreatePermissionRequest) UnmarshalJSON(data []byte) error {
 
 func unmarshalToolParams(toolName string, raw json.RawMessage) (any, error) {
 	switch toolName {
-	case BashToolName:
+	case BashToolName, PowerShellToolName:
+		// powershell shares the bash tool's permission params shape.
 		var params BashPermissionsParams
 		if err := json.Unmarshal(raw, &params); err != nil {
 			return nil, err

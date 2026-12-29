@@ -1555,6 +1555,7 @@ func allToolNames() []string {
 		"agent_status",
 		"agent_stop",
 		"bash",
+		"powershell",
 		"crush_info",
 		"job_output",
 		"job_kill",
