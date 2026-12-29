@@ -1,4 +1,4 @@
-package shell
+package shell_test
 
 import (
 	"strings"
@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -22,7 +23,7 @@ func TestPersistOutput_SkipsMissingSession(t *testing.T) {
 	messages := message.NewService(db.New(conn))
 
 	missingID := uuid.New().String()
-	err = PersistOutput(t.Context(), messages, missingID, "cat file.txt", "hello", 0, t.TempDir())
+	err = shell.PersistOutput(t.Context(), messages, missingID, "cat file.txt", "hello", 0, t.TempDir())
 	require.NoError(t, err)
 
 	stored, err := messages.List(t.Context(), missingID)
@@ -39,7 +40,7 @@ func TestPersistOutput_NoOpForEmptySessionID(t *testing.T) {
 
 	messages := message.NewService(db.New(conn))
 
-	require.NoError(t, PersistOutput(t.Context(), messages, "", "echo hi", "hi", 0, t.TempDir()))
+	require.NoError(t, shell.PersistOutput(t.Context(), messages, "", "echo hi", "hi", 0, t.TempDir()))
 }
 
 func TestPersistOutput_PersistsForExistingSession(t *testing.T) {
@@ -50,13 +51,13 @@ func TestPersistOutput_PersistsForExistingSession(t *testing.T) {
 	t.Cleanup(func() { conn.Close() })
 
 	q := db.New(conn)
-	sessions := session.NewService(q, conn)
+	sessions := session.NewService(q, conn, "")
 	messages := message.NewService(q)
 
 	sess, err := sessions.Create(t.Context(), "shell test")
 	require.NoError(t, err)
 
-	err = PersistOutput(t.Context(), messages, sess.ID, "cat file.txt", "hello", 0, t.TempDir())
+	err = shell.PersistOutput(t.Context(), messages, sess.ID, "cat file.txt", "hello", 0, t.TempDir())
 	require.NoError(t, err)
 
 	stored, err := messages.List(t.Context(), sess.ID)
@@ -85,9 +86,9 @@ func TestPersistOutput_HidesSecretsUnlessDisabled(t *testing.T) {
 
 	token := "ghp_" + strings.Repeat("a1B2", 9)
 	command := "curl -H 'Authorization: Bearer " + token + "' x"
-	require.NoError(t, PersistOutput(t.Context(), messages, sess.ID, command, "GITHUB_TOKEN="+token, 0, t.TempDir()))
+	require.NoError(t, shell.PersistOutput(t.Context(), messages, sess.ID, command, "GITHUB_TOKEN="+token, 0, t.TempDir()))
 	off := redact.WithEnabled(t.Context(), false)
-	require.NoError(t, PersistOutput(off, messages, sess.ID, "env", "GITHUB_TOKEN="+token, 0, t.TempDir()))
+	require.NoError(t, shell.PersistOutput(off, messages, sess.ID, "env", "GITHUB_TOKEN="+token, 0, t.TempDir()))
 
 	stored, err := messages.List(t.Context(), sess.ID)
 	require.NoError(t, err)
@@ -112,8 +113,8 @@ func TestPersistOutput_HidesSecretsInALongLineItCuts(t *testing.T) {
 
 	// One line, with a token across where the head is cut.
 	token := "ghp_" + strings.Repeat("a1B2", 9)
-	line := strings.Repeat("x", maxPersistedBytes/2-10) + " " + token + " " + strings.Repeat("y", maxPersistedBytes)
-	require.NoError(t, PersistOutput(t.Context(), messages, sess.ID, "cat min.js", line, 0, t.TempDir()))
+	line := strings.Repeat("x", shell.MaxPersistedBytesForTest/2-10) + " " + token + " " + strings.Repeat("y", shell.MaxPersistedBytesForTest)
+	require.NoError(t, shell.PersistOutput(t.Context(), messages, sess.ID, "cat min.js", line, 0, t.TempDir()))
 
 	stored, err := messages.List(t.Context(), sess.ID)
 	require.NoError(t, err)

@@ -24,8 +24,8 @@ import (
 // rest is added. Everything here is additive; no column, row, or table is
 // dropped.
 const (
-	summarizeColumnsMigration = int64(20261201000000)
-	compactionLedgerMigration = int64(20261201000001)
+	summarizeColumnsMigration = int64(20261213000000)
+	compactionLedgerMigration = int64(20261213000001)
 )
 
 // migrationState says how much of a migration is already on disk.

@@ -31,7 +31,7 @@ func TestSetupSubscriber_NormalFlow(t *testing.T) {
 	app := &App{serviceEventsWG: &wg, events: out}
 	// subscribe has subscribed by the time it returns, so nothing published
 	// after it is lost.
-	app.subscribe(ctx, "test", src.Subscribe)
+	subscribe(app, ctx, "test", src.Subscribe)
 
 	src.Publish(pubsub.CreatedEvent, "hello")
 	src.Publish(pubsub.CreatedEvent, "world")
@@ -62,7 +62,7 @@ func TestSetupSubscriber_ContextCancellation(t *testing.T) {
 
 	var wg sync.WaitGroup
 	app := &App{serviceEventsWG: &wg, events: out}
-	app.subscribe(ctx, "test", src.Subscribe)
+	subscribe(app, ctx, "test", src.Subscribe)
 
 	src.Publish(pubsub.CreatedEvent, "event")
 	cancel()

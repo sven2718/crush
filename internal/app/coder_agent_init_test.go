@@ -31,6 +31,12 @@ func (c *initFakeCoordinator) Run(context.Context, string, string, ...message.At
 func (c *initFakeCoordinator) RunAccepted(context.Context, *agent.AcceptedRun, string, string, ...message.Attachment) (*fantasy.AgentResult, error) {
 	return nil, nil
 }
+func (c *initFakeCoordinator) Resume(context.Context, string) (*fantasy.AgentResult, error) {
+	return nil, nil
+}
+func (c *initFakeCoordinator) ResumeAccepted(context.Context, *agent.AcceptedRun, string) (*fantasy.AgentResult, error) {
+	return nil, nil
+}
 func (c *initFakeCoordinator) BeginAccepted(string) *agent.AcceptedRun { return nil }
 func (c *initFakeCoordinator) CancelClient(string, string)             {}
 
@@ -56,7 +62,8 @@ func (c *initFakeCoordinator) SetSessionSmallModel(context.Context, string, conf
 func (c *initFakeCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
 	return agent.Model{}, nil
 }
-func (c *initFakeCoordinator) UpdateModels(context.Context) error { return nil }
+func (c *initFakeCoordinator) UpdateModels(context.Context) error          { return nil }
+func (c *initFakeCoordinator) ResampleTitle(context.Context, string) error { return nil }
 func (c *initFakeCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }

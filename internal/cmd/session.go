@@ -197,7 +197,7 @@ func sessionSetup(cmd *cobra.Command) (context.Context, sessionStore, func(), er
 
 	queries := db.New(conn)
 	store := localSessionStore{
-		sessions: session.NewService(queries, conn),
+		sessions: session.NewService(queries, conn, cfg.WorkingDir()),
 		messages: message.NewService(queries),
 		cfg:      cfg.Config(),
 	}

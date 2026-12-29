@@ -38,7 +38,7 @@ func insertShellWorkspace(t *testing.T, b *Backend, coord agent.Coordinator) *Wo
 	}
 	ws.App = app.NewForTest(t.Context())
 	t.Cleanup(ws.ShutdownForTest)
-	ws.Sessions = session.NewService(q, conn)
+	ws.Sessions = session.NewService(q, conn, "")
 	ws.Messages = message.NewService(q)
 	ws.AgentCoordinator = coord
 	ws.ctx, ws.cancel = context.WithCancel(b.ctx)

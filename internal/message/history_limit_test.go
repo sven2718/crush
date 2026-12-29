@@ -1,8 +1,9 @@
-package message
+package message_test
 
 import (
 	"testing"
 
+	. "github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
 

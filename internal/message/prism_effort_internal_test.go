@@ -1,7 +1,10 @@
-package message
+package message_test
 
 import (
 	"testing"
+
+	"github.com/charmbracelet/crush/internal/db"
+	. "github.com/charmbracelet/crush/internal/message"
 
 	"github.com/stretchr/testify/require"
 )
@@ -12,7 +15,13 @@ import (
 func TestPrismModelEffortPersists(t *testing.T) {
 	t.Parallel()
 
-	svc, sessionID := newTestService(t)
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	q := db.New(conn)
+	_, err = conn.ExecContext(t.Context(), "INSERT INTO sessions (id, parent_session_id, title, updated_at, created_at) VALUES (?, NULL, ?, strftime('%s', 'now'), strftime('%s', 'now'))", "test", "test")
+	require.NoError(t, err)
+	svc, sessionID := NewService(q), "test"
 
 	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{
 		Role:     Assistant,

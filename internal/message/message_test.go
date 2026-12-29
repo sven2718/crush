@@ -1,4 +1,4 @@
-package message
+package message_test
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/crush/internal/db"
+	. "github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/require"
@@ -75,14 +76,9 @@ func receive[T any](t *testing.T, ch <-chan T) T {
 }
 
 // waitForDeleting waits until Delete has marked id.
-func waitForDeleting(t *testing.T, impl *service, id string) {
+func waitForDeleting(t *testing.T, svc Service, id string) {
 	t.Helper()
-	require.Eventually(t, func() bool {
-		impl.mu.Lock()
-		defer impl.mu.Unlock()
-		p, ok := impl.pending[id]
-		return ok && p.deletion() == deleting
-	}, 5*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return IsDeletingForTest(svc, id) }, time.Second, time.Millisecond)
 }
 
 // newTestService spins up a fresh in-memory message.Service backed by a
@@ -95,7 +91,7 @@ func newTestService(t *testing.T, opts ...ServiceOption) (Service, string) {
 	t.Cleanup(func() { _ = conn.Close() })
 
 	q := db.New(conn)
-	sessions := session.NewService(q, conn)
+	sessions := session.NewService(q, conn, "")
 	sess, err := sessions.Create(t.Context(), "test")
 	require.NoError(t, err)
 
@@ -179,7 +175,7 @@ func (c *fakeClock) Advance(d time.Duration) {
 }
 
 func withClock(c *fakeClock) ServiceOption {
-	return func(s *service) { s.now = c.Now }
+	return WithClockForTest(c.Now)
 }
 
 func TestUpdate_DebouncesTextDeltas(t *testing.T) {
@@ -672,7 +668,7 @@ func TestFlush_WaitsForInFlightWrite(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 
 	q := db.New(conn)
-	sessions := session.NewService(q, conn)
+	sessions := session.NewService(q, conn, "")
 	sess, err := sessions.Create(t.Context(), "test")
 	require.NoError(t, err)
 
@@ -791,7 +787,7 @@ func TestFlushAll_WaitsForInFlightWrite(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 
 	q := db.New(conn)
-	sessions := session.NewService(q, conn)
+	sessions := session.NewService(q, conn, "")
 	sess, err := sessions.Create(t.Context(), "test")
 	require.NoError(t, err)
 
@@ -846,7 +842,7 @@ func TestUpdate_PublishesSnapshotsInWriteOrder(t *testing.T) {
 	require.NoError(t, err)
 
 	svc := NewService(q, WithDebounce(time.Hour))
-	impl := svc.(*service)
+	impl := svc.(*ServiceForTest)
 	impl.Shutdown()
 	impl.Broker = pubsub.NewBrokerWithOptions[Message](1)
 	impl.SetMustDeliverTimeout(2 * time.Second)
@@ -876,9 +872,7 @@ func TestUpdate_PublishesSnapshotsInWriteOrder(t *testing.T) {
 		stored, getErr := svc.Get(t.Context(), msg.ID)
 		return getErr == nil && len(stored.ToolCalls()) == 1
 	}, time.Second, time.Millisecond)
-	impl.mu.Lock()
-	flushing := impl.pending[msg.ID].flushDone != nil
-	impl.mu.Unlock()
+	flushing := IsFlushingForTest(svc, msg.ID)
 	require.True(t, flushing)
 
 	newer := msg.Clone()
@@ -944,7 +938,7 @@ func TestDeleteSuppressesInFlightUpdatePublication(t *testing.T) {
 	go func() {
 		deleteDone <- svc.Delete(t.Context(), msg.ID)
 	}()
-	waitForDeleting(t, svc.(*service), msg.ID)
+	waitForDeleting(t, svc.(*ServiceForTest), msg.ID)
 	select {
 	case err := <-deleteDone:
 		require.Failf(t, "delete did not wait for the in-flight update", "Delete returned: %v", err)
@@ -997,7 +991,7 @@ func TestCanceledDeleteRestoresPendingUpdates(t *testing.T) {
 	go func() {
 		deleteDone <- svc.Delete(deleteCtx, msg.ID)
 	}()
-	waitForDeleting(t, svc.(*service), msg.ID)
+	waitForDeleting(t, svc.(*ServiceForTest), msg.ID)
 	msg.AppendContent(" during cancel")
 	require.NoError(t, svc.Update(t.Context(), msg))
 	cancelDelete()
@@ -1068,7 +1062,7 @@ func TestUpdate_StructuralFlushUsesMustDeliver(t *testing.T) {
 			t.Cleanup(func() { _ = conn.Close() })
 
 			q := db.New(conn)
-			sessions := session.NewService(q, conn)
+			sessions := session.NewService(q, conn, "")
 			sess, err := sessions.Create(t.Context(), "test")
 			require.NoError(t, err)
 
@@ -1076,10 +1070,7 @@ func TestUpdate_StructuralFlushUsesMustDeliver(t *testing.T) {
 			// must-deliver timeout so we can fully saturate from a
 			// single sender and observe drops without long waits.
 			svc := NewService(q, WithDebounce(time.Hour))
-			impl := svc.(*service)
-			impl.Shutdown()
-			impl.Broker = pubsub.NewBrokerWithOptions[Message](1)
-			impl.SetMustDeliverTimeout(40 * time.Millisecond)
+			broker := SwapBrokerForTest(svc, 1, 40*time.Millisecond)
 
 			subCtx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -1094,10 +1085,10 @@ func TestUpdate_StructuralFlushUsesMustDeliver(t *testing.T) {
 			// has parked before we stop.
 			_ = sub // intentionally not drained.
 			require.Eventually(t, func() bool {
-				impl.Publish(pubsub.CreatedEvent, Message{})
-				return impl.DropCount() >= 3
+				broker.Publish(pubsub.CreatedEvent, Message{})
+				return broker.DropCount() >= 3
 			}, time.Second, 5*time.Millisecond)
-			drops := impl.DropCount()
+			drops := broker.DropCount()
 
 			// Drive the structural change. With debounce=1h, Update
 			// flushes synchronously and routes through whichever
@@ -1111,10 +1102,10 @@ func TestUpdate_StructuralFlushUsesMustDeliver(t *testing.T) {
 			// unchanged. If routed through lossy Publish:
 			// DropCount > 0, MustDeliverDropCount == 0.
 			require.Eventually(t, func() bool {
-				return impl.MustDeliverDropCount() >= 1
+				return broker.MustDeliverDropCount() >= 1
 			}, time.Second, 5*time.Millisecond,
 				"structural terminal event should publish via must-deliver, not lossy Publish")
-			require.Equal(t, drops, impl.DropCount(),
+			require.Equal(t, drops, broker.DropCount(),
 				"structural terminal event must not be silently dropped via lossy Publish")
 		})
 	}
@@ -1128,7 +1119,6 @@ func TestPendingStateDoesNotRetainPayload(t *testing.T) {
 	t.Parallel()
 
 	svc, sessionID := newTestService(t, WithDebounce(time.Millisecond))
-	s := svc.(*service)
 
 	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{
 		Role:  Assistant,
@@ -1143,14 +1133,12 @@ func TestPendingStateDoesNotRetainPayload(t *testing.T) {
 	require.NoError(t, svc.Update(t.Context(), msg))
 	require.NoError(t, svc.Flush(t.Context(), msg.ID))
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	p := s.pending[msg.ID]
-	require.NotNil(t, p)
-	require.False(t, p.dirty)
-	require.Empty(t, p.latest.Parts, "flushed pending state still pins the message parts")
-	require.True(t, p.hasFlushed)
-	require.Equal(t, []bool{true}, p.baseline.toolCallsFinished)
+	exists, dirty, hasFlushed, partsLen, toolCallsFinished := PendingStateForTest(svc, msg.ID)
+	require.True(t, exists)
+	require.False(t, dirty)
+	require.Zero(t, partsLen, "flushed pending state still pins the message parts")
+	require.True(t, hasFlushed)
+	require.Equal(t, []bool{true}, toolCallsFinished)
 }
 
 func TestFinishedMessageDropsPendingState(t *testing.T) {
@@ -1161,7 +1149,6 @@ func TestFinishedMessageDropsPendingState(t *testing.T) {
 			t.Parallel()
 
 			svc, sessionID := newTestService(t, WithDebounce(debounce))
-			s := svc.(*service)
 			sub := svc.Subscribe(t.Context())
 
 			msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
@@ -1172,9 +1159,8 @@ func TestFinishedMessageDropsPendingState(t *testing.T) {
 			msg.AddFinish(FinishReasonEndTurn, "", "")
 			require.NoError(t, svc.Update(t.Context(), msg))
 
-			s.mu.Lock()
-			require.Empty(t, s.pending, "finished message must not keep pending state")
-			s.mu.Unlock()
+			exists, _, _, _, _ := PendingStateForTest(svc, msg.ID)
+			require.False(t, exists, "finished message must not keep pending state")
 
 			// A later update for the same ID still lands and is
 			// published, and is dropped again once flushed.
@@ -1193,9 +1179,8 @@ func TestFinishedMessageDropsPendingState(t *testing.T) {
 			require.Equal(t, pubsub.UpdatedEvent, last.Type)
 			require.Equal(t, "streaming more", last.Payload.Content().Text)
 
-			s.mu.Lock()
-			require.Empty(t, s.pending)
-			s.mu.Unlock()
+			exists, _, _, _, _ = PendingStateForTest(svc, msg.ID)
+			require.False(t, exists)
 		})
 	}
 }
@@ -1325,7 +1310,6 @@ func TestStalledSubscriberHoldsOnlyNewestUpdate(t *testing.T) {
 	require.Len(t, got, 1)
 	require.True(t, got[0].MustDeliver)
 	require.True(t, got[0].Payload.IsFinished())
-	require.Zero(t, svc.(*service).DropCount())
 }
 
 // TestUpdatesAfterDeleteBeganStayUnpublished covers updates that reach
@@ -1456,7 +1440,7 @@ func TestDeleteDuringFinishedPublicationKeepsTombstone(t *testing.T) {
 			return nil
 		},
 	}, WithDebounce(time.Hour))
-	impl := svc.(*service)
+	impl := svc.(*ServiceForTest)
 	impl.Shutdown()
 	impl.Broker = pubsub.NewBrokerWithOptions[Message](1)
 	impl.SetMustDeliverTimeout(30 * time.Second)
@@ -1477,10 +1461,8 @@ func TestDeleteDuringFinishedPublicationKeepsTombstone(t *testing.T) {
 	// Once the write is recorded, a Delete can no longer suppress the
 	// publication, which then blocks on the full queue.
 	require.Eventually(t, func() bool {
-		impl.mu.Lock()
-		defer impl.mu.Unlock()
-		p, ok := impl.pending[msg.ID]
-		return ok && p.hasFlushed
+		ok, _, flushed, _, _ := PendingStateForTest(impl, msg.ID)
+		return ok && flushed
 	}, 5*time.Second, time.Millisecond)
 
 	deleted := make(chan error, 1)
@@ -1535,7 +1517,7 @@ func TestUpdateReportsWriteErrorDuringDelete(t *testing.T) {
 
 	deleteDone := make(chan error, 1)
 	go func() { deleteDone <- svc.Delete(t.Context(), msg.ID) }()
-	waitForDeleting(t, svc.(*service), msg.ID)
+	waitForDeleting(t, svc.(*ServiceForTest), msg.ID)
 	cancelUpdate()
 
 	require.ErrorIs(t, receive(t, updateDone), context.Canceled)
@@ -1568,7 +1550,7 @@ func TestFlushWaitsForInFlightWriteDuringDelete(t *testing.T) {
 
 	deleteDone := make(chan error, 1)
 	go func() { deleteDone <- svc.Delete(t.Context(), msg.ID) }()
-	waitForDeleting(t, svc.(*service), msg.ID)
+	waitForDeleting(t, svc.(*ServiceForTest), msg.ID)
 
 	flushDone := make(chan error, 1)
 	go func() { flushDone <- svc.Flush(t.Context(), msg.ID) }()

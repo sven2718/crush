@@ -10,20 +10,20 @@ import (
 	"database/sql"
 )
 
+const sessionSelectColumns = `id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, selected_models, model_usage, loaded_skills, git_status, channel, system_prompt, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id`
+
 const addSessionCost = `-- name: AddSessionCost :one
 UPDATE sessions
 SET cost = cost + ?
 WHERE id = ?
-RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
-`
+RETURNING ` + sessionSelectColumns + "\n"
 
 type AddSessionCostParams struct {
 	Cost float64 `json:"cost"`
 	ID   string  `json:"id"`
 }
 
-func (q *Queries) AddSessionCost(ctx context.Context, arg AddSessionCostParams) (Session, error) {
-	row := q.queryRow(ctx, q.addSessionCostStmt, addSessionCost, arg.Cost, arg.ID)
+func scanSession(row *sql.Row) (Session, error) {
 	var i Session
 	err := row.Scan(
 		&i.ID,
@@ -37,7 +37,12 @@ func (q *Queries) AddSessionCost(ctx context.Context, arg AddSessionCostParams) 
 		&i.CreatedAt,
 		&i.SummaryMessageID,
 		&i.Todos,
+		&i.SelectedModels,
+		&i.ModelUsage,
+		&i.LoadedSkills,
+		&i.GitStatus,
 		&i.Channel,
+		&i.SystemPrompt,
 		&i.SummaryCutMessageID,
 		&i.PrevSummaryMessageID,
 		&i.PrevSummaryCutMessageID,
@@ -45,31 +50,16 @@ func (q *Queries) AddSessionCost(ctx context.Context, arg AddSessionCostParams) 
 	return i, err
 }
 
+func (q *Queries) AddSessionCost(ctx context.Context, arg AddSessionCostParams) (Session, error) {
+	return scanSession(q.queryRow(ctx, q.addSessionCostStmt, addSessionCost, arg.Cost, arg.ID))
+}
+
 const createSession = `-- name: CreateSession :one
 INSERT INTO sessions (
-    id,
-    parent_session_id,
-    title,
-    message_count,
-    prompt_tokens,
-    completion_tokens,
-    cost,
-    summary_message_id,
-    updated_at,
-    created_at
-) VALUES (
-    ?,
-    ?,
-    ?,
-    ?,
-    ?,
-    ?,
-    ?,
-    null,
-    strftime('%s', 'now'),
-    strftime('%s', 'now')
-) RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
-`
+    id, parent_session_id, title, message_count, prompt_tokens,
+    completion_tokens, cost, summary_message_id, git_status, updated_at, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, null, ?, strftime('%s', 'now'), strftime('%s', 'now'))
+RETURNING ` + sessionSelectColumns + "\n"
 
 type CreateSessionParams struct {
 	ID               string         `json:"id"`
@@ -79,42 +69,17 @@ type CreateSessionParams struct {
 	PromptTokens     int64          `json:"prompt_tokens"`
 	CompletionTokens int64          `json:"completion_tokens"`
 	Cost             float64        `json:"cost"`
+	GitStatus        sql.NullString `json:"git_status"`
 }
 
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error) {
-	row := q.queryRow(ctx, q.createSessionStmt, createSession,
-		arg.ID,
-		arg.ParentSessionID,
-		arg.Title,
-		arg.MessageCount,
-		arg.PromptTokens,
-		arg.CompletionTokens,
-		arg.Cost,
-	)
-	var i Session
-	err := row.Scan(
-		&i.ID,
-		&i.ParentSessionID,
-		&i.Title,
-		&i.MessageCount,
-		&i.PromptTokens,
-		&i.CompletionTokens,
-		&i.Cost,
-		&i.UpdatedAt,
-		&i.CreatedAt,
-		&i.SummaryMessageID,
-		&i.Todos,
-		&i.Channel,
-		&i.SummaryCutMessageID,
-		&i.PrevSummaryMessageID,
-		&i.PrevSummaryCutMessageID,
-	)
-	return i, err
+	return scanSession(q.queryRow(ctx, q.createSessionStmt, createSession,
+		arg.ID, arg.ParentSessionID, arg.Title, arg.MessageCount, arg.PromptTokens,
+		arg.CompletionTokens, arg.Cost, arg.GitStatus))
 }
 
 const deleteSession = `-- name: DeleteSession :exec
-DELETE FROM sessions
-WHERE id = ?
+DELETE FROM sessions WHERE id = ?
 `
 
 func (q *Queries) DeleteSession(ctx context.Context, id string) error {
@@ -123,74 +88,27 @@ func (q *Queries) DeleteSession(ctx context.Context, id string) error {
 }
 
 const getLastSession = `-- name: GetLastSession :one
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
-FROM sessions
-WHERE parent_session_id IS NULL
-ORDER BY updated_at DESC
-LIMIT 1
+SELECT ` + sessionSelectColumns + ` FROM sessions
+WHERE parent_session_id IS NULL ORDER BY updated_at DESC LIMIT 1
 `
 
 func (q *Queries) GetLastSession(ctx context.Context) (Session, error) {
-	row := q.queryRow(ctx, q.getLastSessionStmt, getLastSession)
-	var i Session
-	err := row.Scan(
-		&i.ID,
-		&i.ParentSessionID,
-		&i.Title,
-		&i.MessageCount,
-		&i.PromptTokens,
-		&i.CompletionTokens,
-		&i.Cost,
-		&i.UpdatedAt,
-		&i.CreatedAt,
-		&i.SummaryMessageID,
-		&i.Todos,
-		&i.Channel,
-		&i.SummaryCutMessageID,
-		&i.PrevSummaryMessageID,
-		&i.PrevSummaryCutMessageID,
-	)
-	return i, err
+	return scanSession(q.queryRow(ctx, q.getLastSessionStmt, getLastSession))
 }
 
 const getSessionByID = `-- name: GetSessionByID :one
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
-FROM sessions
-WHERE id = ? LIMIT 1
+SELECT ` + sessionSelectColumns + ` FROM sessions WHERE id = ? LIMIT 1
 `
 
 func (q *Queries) GetSessionByID(ctx context.Context, id string) (Session, error) {
-	row := q.queryRow(ctx, q.getSessionByIDStmt, getSessionByID, id)
-	var i Session
-	err := row.Scan(
-		&i.ID,
-		&i.ParentSessionID,
-		&i.Title,
-		&i.MessageCount,
-		&i.PromptTokens,
-		&i.CompletionTokens,
-		&i.Cost,
-		&i.UpdatedAt,
-		&i.CreatedAt,
-		&i.SummaryMessageID,
-		&i.Todos,
-		&i.Channel,
-		&i.SummaryCutMessageID,
-		&i.PrevSummaryMessageID,
-		&i.PrevSummaryCutMessageID,
-	)
-	return i, err
+	return scanSession(q.queryRow(ctx, q.getSessionByIDStmt, getSessionByID, id))
 }
 
 const listDescendantSessionIDs = `-- name: ListDescendantSessionIDs :many
 WITH RECURSIVE descendants(id) AS (
-    SELECT s.id
-    FROM sessions s
-    WHERE s.parent_session_id = ?
+    SELECT s.id FROM sessions s WHERE s.parent_session_id = ?
     UNION
-    SELECT c.id
-    FROM sessions c
-    INNER JOIN descendants d ON c.parent_session_id = d.id
+    SELECT c.id FROM sessions c INNER JOIN descendants d ON c.parent_session_id = d.id
 )
 SELECT id FROM descendants
 `
@@ -214,17 +132,12 @@ func (q *Queries) ListDescendantSessionIDs(ctx context.Context, parentSessionID 
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return items, rows.Err()
 }
 
 const listSessions = `-- name: ListSessions :many
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
-FROM sessions
-WHERE parent_session_id is NULL
-ORDER BY updated_at DESC
+SELECT ` + sessionSelectColumns + ` FROM sessions
+WHERE parent_session_id IS NULL ORDER BY updated_at DESC
 `
 
 func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
@@ -236,23 +149,14 @@ func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
 	items := []Session{}
 	for rows.Next() {
 		var i Session
-		if err := rows.Scan(
-			&i.ID,
-			&i.ParentSessionID,
-			&i.Title,
-			&i.MessageCount,
-			&i.PromptTokens,
-			&i.CompletionTokens,
-			&i.Cost,
-			&i.UpdatedAt,
-			&i.CreatedAt,
-			&i.SummaryMessageID,
-			&i.Todos,
-			&i.Channel,
-			&i.SummaryCutMessageID,
-			&i.PrevSummaryMessageID,
+		err := rows.Scan(
+			&i.ID, &i.ParentSessionID, &i.Title, &i.MessageCount, &i.PromptTokens,
+			&i.CompletionTokens, &i.Cost, &i.UpdatedAt, &i.CreatedAt, &i.SummaryMessageID,
+			&i.Todos, &i.SelectedModels, &i.ModelUsage, &i.LoadedSkills, &i.GitStatus,
+			&i.Channel, &i.SystemPrompt, &i.SummaryCutMessageID, &i.PrevSummaryMessageID,
 			&i.PrevSummaryCutMessageID,
-		); err != nil {
+		)
+		if err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -260,19 +164,11 @@ func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return items, rows.Err()
 }
 
 const renameSession = `-- name: RenameSession :one
-UPDATE sessions
-SET
-    title = ?
-WHERE id = ?
-RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
-`
+UPDATE sessions SET title = ? WHERE id = ? RETURNING ` + sessionSelectColumns + "\n"
 
 type RenameSessionParams struct {
 	Title string `json:"title"`
@@ -280,34 +176,42 @@ type RenameSessionParams struct {
 }
 
 func (q *Queries) RenameSession(ctx context.Context, arg RenameSessionParams) (Session, error) {
-	row := q.queryRow(ctx, q.renameSessionStmt, renameSession, arg.Title, arg.ID)
-	var i Session
-	err := row.Scan(
-		&i.ID,
-		&i.ParentSessionID,
-		&i.Title,
-		&i.MessageCount,
-		&i.PromptTokens,
-		&i.CompletionTokens,
-		&i.Cost,
-		&i.UpdatedAt,
-		&i.CreatedAt,
-		&i.SummaryMessageID,
-		&i.Todos,
-		&i.Channel,
-		&i.SummaryCutMessageID,
-		&i.PrevSummaryMessageID,
-		&i.PrevSummaryCutMessageID,
-	)
+	return scanSession(q.queryRow(ctx, q.renameSessionStmt, renameSession, arg.Title, arg.ID))
+}
+
+const getSessionTurnContext = `-- name: GetSessionTurnContext :one
+SELECT last_model_config, last_git_status FROM sessions WHERE id = ? LIMIT 1
+`
+
+type GetSessionTurnContextRow struct {
+	LastModelConfig sql.NullString `json:"last_model_config"`
+	LastGitStatus   sql.NullString `json:"last_git_status"`
+}
+
+func (q *Queries) GetSessionTurnContext(ctx context.Context, id string) (GetSessionTurnContextRow, error) {
+	row := q.queryRow(ctx, q.getSessionTurnContextStmt, getSessionTurnContext, id)
+	var i GetSessionTurnContextRow
+	err := row.Scan(&i.LastModelConfig, &i.LastGitStatus)
 	return i, err
 }
 
-const setSessionChannel = `-- name: SetSessionChannel :one
-UPDATE sessions
-SET channel = ?
-WHERE id = ?
-RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
+const saveSessionTurnContext = `-- name: SaveSessionTurnContext :exec
+UPDATE sessions SET last_model_config = ?, last_git_status = ? WHERE id = ?
 `
+
+type SaveSessionTurnContextParams struct {
+	LastModelConfig sql.NullString `json:"last_model_config"`
+	LastGitStatus   sql.NullString `json:"last_git_status"`
+	ID              string         `json:"id"`
+}
+
+func (q *Queries) SaveSessionTurnContext(ctx context.Context, arg SaveSessionTurnContextParams) error {
+	_, err := q.exec(ctx, q.saveSessionTurnContextStmt, saveSessionTurnContext, arg.LastModelConfig, arg.LastGitStatus, arg.ID)
+	return err
+}
+
+const setSessionChannel = `-- name: SetSessionChannel :one
+UPDATE sessions SET channel = ? WHERE id = ? RETURNING ` + sessionSelectColumns + "\n"
 
 type SetSessionChannelParams struct {
 	Channel sql.NullString `json:"channel"`
@@ -315,40 +219,14 @@ type SetSessionChannelParams struct {
 }
 
 func (q *Queries) SetSessionChannel(ctx context.Context, arg SetSessionChannelParams) (Session, error) {
-	row := q.queryRow(ctx, q.setSessionChannelStmt, setSessionChannel, arg.Channel, arg.ID)
-	var i Session
-	err := row.Scan(
-		&i.ID,
-		&i.ParentSessionID,
-		&i.Title,
-		&i.MessageCount,
-		&i.PromptTokens,
-		&i.CompletionTokens,
-		&i.Cost,
-		&i.UpdatedAt,
-		&i.CreatedAt,
-		&i.SummaryMessageID,
-		&i.Todos,
-		&i.Channel,
-		&i.SummaryCutMessageID,
-		&i.PrevSummaryMessageID,
-		&i.PrevSummaryCutMessageID,
-	)
-	return i, err
+	return scanSession(q.queryRow(ctx, q.setSessionChannelStmt, setSessionChannel, arg.Channel, arg.ID))
 }
 
 const setSessionCheckpoint = `-- name: SetSessionCheckpoint :one
 UPDATE sessions
-SET
-    summary_message_id = ?,
-    summary_cut_message_id = ?,
-    prev_summary_message_id = ?,
-    prev_summary_cut_message_id = ?,
-    prompt_tokens = ?,
-    completion_tokens = ?
-WHERE id = ?
-RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
-`
+SET summary_message_id = ?, summary_cut_message_id = ?, prev_summary_message_id = ?,
+    prev_summary_cut_message_id = ?, prompt_tokens = ?, completion_tokens = ?
+WHERE id = ? RETURNING ` + sessionSelectColumns + "\n"
 
 type SetSessionCheckpointParams struct {
 	SummaryMessageID        sql.NullString `json:"summary_message_id"`
@@ -363,50 +241,18 @@ type SetSessionCheckpointParams struct {
 // Writes only what compaction owns, so a rename or a cost added while the
 // checkpoint was being written survives.
 func (q *Queries) SetSessionCheckpoint(ctx context.Context, arg SetSessionCheckpointParams) (Session, error) {
-	row := q.queryRow(ctx, q.setSessionCheckpointStmt, setSessionCheckpoint,
-		arg.SummaryMessageID,
-		arg.SummaryCutMessageID,
-		arg.PrevSummaryMessageID,
-		arg.PrevSummaryCutMessageID,
-		arg.PromptTokens,
-		arg.CompletionTokens,
-		arg.ID,
-	)
-	var i Session
-	err := row.Scan(
-		&i.ID,
-		&i.ParentSessionID,
-		&i.Title,
-		&i.MessageCount,
-		&i.PromptTokens,
-		&i.CompletionTokens,
-		&i.Cost,
-		&i.UpdatedAt,
-		&i.CreatedAt,
-		&i.SummaryMessageID,
-		&i.Todos,
-		&i.Channel,
-		&i.SummaryCutMessageID,
-		&i.PrevSummaryMessageID,
-		&i.PrevSummaryCutMessageID,
-	)
-	return i, err
+	return scanSession(q.queryRow(ctx, q.setSessionCheckpointStmt, setSessionCheckpoint,
+		arg.SummaryMessageID, arg.SummaryCutMessageID, arg.PrevSummaryMessageID,
+		arg.PrevSummaryCutMessageID, arg.PromptTokens, arg.CompletionTokens, arg.ID))
 }
 
 const updateSession = `-- name: UpdateSession :one
 UPDATE sessions
-SET
-    prompt_tokens = ?,
-    completion_tokens = ?,
-    summary_message_id = ?,
-    summary_cut_message_id = ?,
-    prev_summary_message_id = ?,
-    prev_summary_cut_message_id = ?,
-    cost = ?,
-    todos = ?
-WHERE id = ?
-RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
-`
+SET prompt_tokens = ?, completion_tokens = ?, summary_message_id = ?,
+    summary_cut_message_id = ?, prev_summary_message_id = ?, prev_summary_cut_message_id = ?,
+    cost = ?, todos = ?, selected_models = ?, model_usage = ?, loaded_skills = ?,
+    git_status = ?, system_prompt = ?
+WHERE id = ? RETURNING ` + sessionSelectColumns + "\n"
 
 type UpdateSessionParams struct {
 	PromptTokens            int64          `json:"prompt_tokens"`
@@ -417,52 +263,55 @@ type UpdateSessionParams struct {
 	PrevSummaryCutMessageID sql.NullString `json:"prev_summary_cut_message_id"`
 	Cost                    float64        `json:"cost"`
 	Todos                   sql.NullString `json:"todos"`
+	SelectedModels          sql.NullString `json:"selected_models"`
+	ModelUsage              sql.NullString `json:"model_usage"`
+	LoadedSkills            sql.NullString `json:"loaded_skills"`
+	GitStatus               sql.NullString `json:"git_status"`
+	SystemPrompt            sql.NullString `json:"system_prompt"`
 	ID                      string         `json:"id"`
 }
 
-// title and channel are deliberately not written here: RenameSession and
-// SetSessionChannel own them, so a load-modify-Save cycle with a stale
-// session cannot clobber a rename or the channel the coordinator just set.
+// Title and channel are deliberately not written here: RenameSession and
+// SetSessionChannel own them, so stale Save snapshots cannot clobber them.
 func (q *Queries) UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error) {
-	row := q.queryRow(ctx, q.updateSessionStmt, updateSession,
-		arg.PromptTokens,
-		arg.CompletionTokens,
-		arg.SummaryMessageID,
-		arg.SummaryCutMessageID,
-		arg.PrevSummaryMessageID,
-		arg.PrevSummaryCutMessageID,
-		arg.Cost,
-		arg.Todos,
-		arg.ID,
-	)
-	var i Session
-	err := row.Scan(
-		&i.ID,
-		&i.ParentSessionID,
-		&i.Title,
-		&i.MessageCount,
-		&i.PromptTokens,
-		&i.CompletionTokens,
-		&i.Cost,
-		&i.UpdatedAt,
-		&i.CreatedAt,
-		&i.SummaryMessageID,
-		&i.Todos,
-		&i.Channel,
-		&i.SummaryCutMessageID,
-		&i.PrevSummaryMessageID,
-		&i.PrevSummaryCutMessageID,
-	)
-	return i, err
+	return scanSession(q.queryRow(ctx, q.updateSessionStmt, updateSession,
+		arg.PromptTokens, arg.CompletionTokens, arg.SummaryMessageID, arg.SummaryCutMessageID,
+		arg.PrevSummaryMessageID, arg.PrevSummaryCutMessageID, arg.Cost, arg.Todos,
+		arg.SelectedModels, arg.ModelUsage, arg.LoadedSkills, arg.GitStatus, arg.SystemPrompt, arg.ID))
+}
+
+const updateSessionSelectedModels = `-- name: UpdateSessionSelectedModels :exec
+UPDATE sessions SET selected_models = ? WHERE id = ?
+`
+
+type UpdateSessionSelectedModelsParams struct {
+	SelectedModels sql.NullString `json:"selected_models"`
+	ID             string         `json:"id"`
+}
+
+func (q *Queries) UpdateSessionSelectedModels(ctx context.Context, arg UpdateSessionSelectedModelsParams) error {
+	_, err := q.exec(ctx, q.updateSessionSelectedModelsStmt, updateSessionSelectedModels, arg.SelectedModels, arg.ID)
+	return err
+}
+
+const updateSessionLoadedSkills = `-- name: UpdateSessionLoadedSkills :exec
+UPDATE sessions SET loaded_skills = ? WHERE id = ?
+`
+
+type UpdateSessionLoadedSkillsParams struct {
+	LoadedSkills sql.NullString `json:"loaded_skills"`
+	ID           string         `json:"id"`
+}
+
+func (q *Queries) UpdateSessionLoadedSkills(ctx context.Context, arg UpdateSessionLoadedSkillsParams) error {
+	_, err := q.exec(ctx, q.updateSessionLoadedSkillsStmt, updateSessionLoadedSkills, arg.LoadedSkills, arg.ID)
+	return err
 }
 
 const updateSessionTitleAndUsage = `-- name: UpdateSessionTitleAndUsage :exec
 UPDATE sessions
-SET
-    title = ?,
-    prompt_tokens = prompt_tokens + ?,
-    completion_tokens = completion_tokens + ?,
-    cost = cost + ?,
+SET title = ?, prompt_tokens = prompt_tokens + ?,
+    completion_tokens = completion_tokens + ?, cost = cost + ?,
     updated_at = strftime('%s', 'now')
 WHERE id = ?
 `
@@ -477,11 +326,6 @@ type UpdateSessionTitleAndUsageParams struct {
 
 func (q *Queries) UpdateSessionTitleAndUsage(ctx context.Context, arg UpdateSessionTitleAndUsageParams) error {
 	_, err := q.exec(ctx, q.updateSessionTitleAndUsageStmt, updateSessionTitleAndUsage,
-		arg.Title,
-		arg.PromptTokens,
-		arg.CompletionTokens,
-		arg.Cost,
-		arg.ID,
-	)
+		arg.Title, arg.PromptTokens, arg.CompletionTokens, arg.Cost, arg.ID)
 	return err
 }

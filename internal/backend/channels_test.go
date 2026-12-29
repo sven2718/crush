@@ -158,6 +158,12 @@ func (c *recordingCoordinator) RunAccepted(ctx context.Context, _ *agent.Accepte
 	return nil, nil
 }
 
+func (c *recordingCoordinator) Resume(context.Context, string) (*fantasy.AgentResult, error) {
+	return nil, nil
+}
+func (c *recordingCoordinator) ResumeAccepted(context.Context, *agent.AcceptedRun, string) (*fantasy.AgentResult, error) {
+	return nil, nil
+}
 func (c *recordingCoordinator) BeginAccepted(string) *agent.AcceptedRun { return nil }
 func (c *recordingCoordinator) CancelClient(string, string)             {}
 
@@ -176,7 +182,6 @@ func (c *recordingCoordinator) Model() agent.Model                              
 func (c *recordingCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
 	return agent.Model{}, nil
 }
-
 func (c *recordingCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
 	return nil
 }
@@ -188,6 +193,7 @@ func (c *recordingCoordinator) UpdateModels(context.Context) error            { 
 func (c *recordingCoordinator) SetMainAgent(string) error                     { return nil }
 func (c *recordingCoordinator) MainAgent() string                             { return "" }
 func (c *recordingCoordinator) GenerateTitle(context.Context, string, string) {}
+func (c *recordingCoordinator) ResampleTitle(context.Context, string) error   { return nil }
 func (c *recordingCoordinator) SetHostContext(proto.HostContext)              {}
 func (c *recordingCoordinator) HostContext() proto.HostContext                { return proto.HostContext{} }
 

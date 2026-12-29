@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/agent/prompt"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -77,9 +79,86 @@ type Session struct {
 	PrevSummaryCutMessageID string
 	Cost                    float64
 	Todos                   []Todo
-	Channel                 string
-	CreatedAt               int64
-	UpdatedAt               int64
+	SelectedModels          map[config.SelectedModelType]config.SelectedModel
+	// ModelUsage breaks the session's lifetime spend out per (role, model).
+	// Role is "main" for models used as the session's primary agent and
+	// "subagent" for models that were used to service `agent`/sub-agent
+	// tool calls (merged in from child sessions via
+	// updateParentSessionCost).  Both groups can hold multiple entries:
+	// switching the primary model mid-session adds a new "main" row
+	// without erasing the previous model's tally, and parallel sub-agent
+	// invocations can light up several "subagent" rows.
+	//
+	// Persisted as a JSON map in the `model_usage` column; nil on legacy
+	// sessions and on sessions that have not yet completed an API call.
+	ModelUsage map[string]*ModelUsage
+	// LoadedSkills is the set of skill names the model has explicitly
+	// loaded via the `load_skill` tool. Their bodies become persistent
+	// system instructions, either in the top-level prompt or in appended
+	// system messages, according to the model's delivery mode.
+	//
+	// Persisted as a JSON array in the `loaded_skills` column; nil on
+	// legacy sessions and on freshly created sessions. Set semantics:
+	// load_skill is idempotent.
+	LoadedSkills []string
+	// GitStatus is the snapshot of the working directory's git state
+	// captured at the moment the session was created.  It is rendered
+	// verbatim into every system prompt for this session so models do
+	// not confuse the initial repo state with dynamic changes that
+	// happen later in the conversation.
+	GitStatus string
+	Channel   string
+	// SystemPrompt is the exact top-level prompt first sent by an
+	// append-only session. Once set, later runs reuse it verbatim so
+	// preserved-thinking prefixes survive restarts and template edits.
+	SystemPrompt string
+	// LastModelConfig and LastGitStatus describe the context at the end of
+	// the previous turn. They let the next turn notice changes made while
+	// the agent was idle, including across a Crush restart.
+	LastModelConfig string
+	LastGitStatus   string
+	CreatedAt       int64
+	UpdatedAt       int64
+}
+
+// ModelUsageRoleMain tags entries for calls the parent agent made.
+const ModelUsageRoleMain = "main"
+
+// ModelUsageRoleSubAgent tags entries that were rolled up from child
+// (sub-agent) sessions.  Nested sub-agents flatten to a single
+// "subagent" role at the top-level session: the sidebar's audience is
+// the user, who cares about "what did sub-agents cost me", not the
+// depth at which a particular sub-call lived.
+const ModelUsageRoleSubAgent = "subagent"
+
+// ModelUsage tracks a single (role, provider, model) tally for a
+// session.  Tokens are cumulative across every API call the
+// (role, model) pair has served, including cache hits and reasoning.
+// Cost is the same dollar number that gets added to Session.Cost.
+//
+// FirstUsed/LastUsed are unix timestamps; useful so the sidebar can
+// order rows by when the model first showed up rather than by map
+// iteration order.
+type ModelUsage struct {
+	Provider            string  `json:"provider"`
+	Model               string  `json:"model"`
+	Role                string  `json:"role"`
+	InputTokens         int64   `json:"input_tokens"`
+	OutputTokens        int64   `json:"output_tokens"`
+	CacheCreationTokens int64   `json:"cache_creation_tokens,omitempty"`
+	CacheReadTokens     int64   `json:"cache_read_tokens,omitempty"`
+	ReasoningTokens     int64   `json:"reasoning_tokens,omitempty"`
+	Cost                float64 `json:"cost"`
+	FirstUsed           int64   `json:"first_used"`
+	LastUsed            int64   `json:"last_used"`
+}
+
+// ModelUsageKey is the canonical map key for ModelUsage entries.  Same
+// (provider, model) used in both roles intentionally produces two
+// rows; collapsing them would lose Sven's "what did sub-agents cost
+// me separately" use case.
+func ModelUsageKey(role, provider, model string) string {
+	return role + ":" + provider + "/" + model
 }
 
 type Service interface {
@@ -91,10 +170,16 @@ type Service interface {
 	GetLast(ctx context.Context) (Session, error)
 	List(ctx context.Context) ([]Session, error)
 	Save(ctx context.Context, session Session) (Session, error)
+	SaveSelectedModels(ctx context.Context, sessionID string, models map[config.SelectedModelType]config.SelectedModel) error
+	SaveLoadedSkills(ctx context.Context, sessionID string, names []string) error
+	SaveTurnContext(ctx context.Context, sessionID, modelConfig, gitStatus string) error
+	WorkingDir() string
 	// SaveCheckpoint writes only session's checkpoint pointers and token
 	// counters, so a rename or cost recorded meanwhile survives.
 	SaveCheckpoint(ctx context.Context, session Session) (Session, error)
 	AddCost(ctx context.Context, id string, cost float64) (Session, error)
+	// AddUsage atomically applies a cost delta and per-model usage deltas.
+	AddUsage(ctx context.Context, id string, cost float64, usage map[string]*ModelUsage) (Session, error)
 	SetChannel(ctx context.Context, sessionID, channel string) (Session, error)
 	UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error
 	Rename(ctx context.Context, id string, title string) (Session, error)
@@ -118,8 +203,9 @@ type Service interface {
 
 type service struct {
 	*pubsub.Broker[Session]
-	db *sql.DB
-	q  *db.Queries
+	db         *sql.DB
+	q          *db.Queries
+	workingDir string
 
 	// Estimated usage stays in memory so fetch-modify-save paths (e.g.,
 	// updating todos or parent-session cost) do not rebuild a session from
@@ -140,9 +226,16 @@ type service struct {
 const defaultReclaimInterval = 5 * time.Second
 
 func (s *service) Create(ctx context.Context, title string) (Session, error) {
+	var gitStatus string
+	if s.workingDir != "" {
+		if gs, err := prompt.GetGitStatus(ctx, s.workingDir); err == nil {
+			gitStatus = gs
+		}
+	}
 	dbSession, err := s.q.CreateSession(ctx, db.CreateSessionParams{
-		ID:    uuid.New().String(),
-		Title: title,
+		ID:        uuid.New().String(),
+		Title:     title,
+		GitStatus: sql.NullString{String: gitStatus, Valid: gitStatus != ""},
 	})
 	if err != nil {
 		return Session{}, err
@@ -297,6 +390,12 @@ func (s *service) Get(ctx context.Context, id string) (Session, error) {
 		return Session{}, notFound(err)
 	}
 	session := s.fromDBItem(dbSession)
+	turnContext, err := s.q.GetSessionTurnContext(ctx, id)
+	if err != nil {
+		return Session{}, err
+	}
+	session.LastModelConfig = turnContext.LastModelConfig.String
+	session.LastGitStatus = turnContext.LastGitStatus.String
 	s.applyEstimatedUsageState(&session)
 	return session, nil
 }
@@ -311,8 +410,32 @@ func (s *service) GetLast(ctx context.Context) (Session, error) {
 	return session, nil
 }
 
+// Save persists everything-except-title of a session row: usage,
+// cost, summary message id, todos, selected models, and model usage.
+// The `session.Title` field on the argument is read back from the DB
+// via UpdateSession's RETURNING * (so the returned Session and the
+// UpdatedEvent broadcast both carry the current title), but is NOT
+// written.  See internal/db/sql/sessions.sql for the rationale.
+//
+// Callers that genuinely want to change the title must use Rename
+// instead.  Workspace.SaveSession (the public entry point used by the
+// rename dialog) dual-writes by calling Rename first and Save second.
 func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 	todosJSON, err := marshalTodos(session.Todos)
+	if err != nil {
+		return Session{}, err
+	}
+	selectedModelsJSON, err := marshalSelectedModels(session.SelectedModels)
+	if err != nil {
+		return Session{}, err
+	}
+
+	modelUsageJSON, err := marshalModelUsage(session.ModelUsage)
+	if err != nil {
+		return Session{}, err
+	}
+
+	loadedSkillsJSON, err := marshalLoadedSkills(session.LoadedSkills)
 	if err != nil {
 		return Session{}, err
 	}
@@ -327,6 +450,11 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 		PrevSummaryCutMessageID: nullString(session.PrevSummaryCutMessageID),
 		Cost:                    session.Cost,
 		Todos:                   nullString(todosJSON),
+		SelectedModels:          nullString(selectedModelsJSON),
+		ModelUsage:              nullString(modelUsageJSON),
+		LoadedSkills:            nullString(loadedSkillsJSON),
+		GitStatus:               nullString(session.GitStatus),
+		SystemPrompt:            nullString(session.SystemPrompt),
 	})
 	if err != nil {
 		return Session{}, err
@@ -372,6 +500,27 @@ func nullString(s string) sql.NullString {
 	return sql.NullString{String: s, Valid: s != ""}
 }
 
+func (s *service) SaveSelectedModels(ctx context.Context, sessionID string, models map[config.SelectedModelType]config.SelectedModel) error {
+	jsonBlob, err := marshalSelectedModels(models)
+	if err != nil {
+		return err
+	}
+	return s.q.UpdateSessionSelectedModels(ctx, db.UpdateSessionSelectedModelsParams{
+		ID:             sessionID,
+		SelectedModels: sql.NullString{String: jsonBlob, Valid: jsonBlob != ""},
+	})
+}
+
+func (s *service) WorkingDir() string { return s.workingDir }
+
+func (s *service) SaveTurnContext(ctx context.Context, sessionID, modelConfig, gitStatus string) error {
+	return s.q.SaveSessionTurnContext(ctx, db.SaveSessionTurnContextParams{
+		ID:              sessionID,
+		LastModelConfig: sql.NullString{String: modelConfig, Valid: modelConfig != ""},
+		LastGitStatus:   sql.NullString{String: gitStatus, Valid: gitStatus != ""},
+	})
+}
+
 func (s *service) SetChannel(ctx context.Context, sessionID, channel string) (Session, error) {
 	dbSession, err := s.q.SetSessionChannel(ctx, db.SetSessionChannelParams{
 		ID:      sessionID,
@@ -396,6 +545,45 @@ func (s *service) UpdateTitleAndUsage(ctx context.Context, sessionID, title stri
 		return err
 	}
 	s.publishSessionUpdate(ctx, sessionID)
+	return nil
+}
+
+// SaveLoadedSkills persists only the per-session loaded-skill set.
+// Mirrors SaveSelectedModels in shape (single-column UPDATE, does
+// not bump updated_at), but DOES re-emit the session over the pubsub
+// broker so the TUI sidebar can re-render with the new loaded set
+// the moment the model finishes a load_skill call.  We pay the cost
+// of one Get round-trip after the UPDATE so the emitted Session is
+// a faithful copy of what's now on disk (the column write itself
+// returns no row).
+//
+// Pass nil or an empty slice to clear the set.  The load_skill tool
+// dedups before calling, so duplicates entering this layer would be
+// a caller bug.
+func (s *service) SaveLoadedSkills(ctx context.Context, sessionID string, names []string) error {
+	jsonBlob, err := marshalLoadedSkills(names)
+	if err != nil {
+		return err
+	}
+	if err := s.q.UpdateSessionLoadedSkills(ctx, db.UpdateSessionLoadedSkillsParams{
+		ID: sessionID,
+		LoadedSkills: sql.NullString{
+			String: jsonBlob,
+			Valid:  jsonBlob != "",
+		},
+	}); err != nil {
+		return err
+	}
+	// Re-emit the fresh session so subscribers (notably the TUI
+	// sidebar) re-render with the new LoadedSkills slice.  Failures
+	// here are non-fatal: the DB already has the new state, so the
+	// next ordinary refresh will catch up.
+	if fresh, err := s.Get(ctx, sessionID); err == nil {
+		s.Publish(pubsub.UpdatedEvent, fresh)
+	} else {
+		slog.Warn("SaveLoadedSkills: failed to re-fetch session for broadcast",
+			"session_id", sessionID, "error", err)
+	}
 	return nil
 }
 
@@ -482,6 +670,18 @@ func (s *service) fromDBItem(item db.Session) Session {
 	if err != nil {
 		slog.Error("Failed to unmarshal todos", "session_id", item.ID, "error", err)
 	}
+	selectedModels, err := unmarshalSelectedModels(item.SelectedModels.String)
+	if err != nil {
+		slog.Error("Failed to unmarshal selected_models", "session_id", item.ID, "error", err)
+	}
+	modelUsage, err := unmarshalModelUsage(item.ModelUsage.String)
+	if err != nil {
+		slog.Error("Failed to unmarshal model_usage", "session_id", item.ID, "error", err)
+	}
+	loadedSkills, err := unmarshalLoadedSkills(item.LoadedSkills.String)
+	if err != nil {
+		slog.Error("Failed to unmarshal loaded_skills", "session_id", item.ID, "error", err)
+	}
 	return Session{
 		ID:               item.ID,
 		ParentSessionID:  item.ParentSessionID.String,
@@ -497,7 +697,12 @@ func (s *service) fromDBItem(item db.Session) Session {
 		PrevSummaryCutMessageID: item.PrevSummaryCutMessageID.String,
 		Cost:                    item.Cost,
 		Todos:                   todos,
+		SelectedModels:          selectedModels,
+		ModelUsage:              modelUsage,
+		LoadedSkills:            loadedSkills,
+		GitStatus:               item.GitStatus.String,
 		Channel:                 item.Channel.String,
+		SystemPrompt:            item.SystemPrompt.String,
 		CreatedAt:               item.CreatedAt,
 		UpdatedAt:               item.UpdatedAt,
 	}
@@ -523,6 +728,99 @@ func unmarshalTodos(data string) ([]Todo, error) {
 		return []Todo{}, err
 	}
 	return todos, nil
+}
+
+// marshalSelectedModels returns "" for an empty/nil map so the column
+// stays NULL in SQLite (matches the todos pattern); the storage layer
+// uses Valid:false to write a real NULL.
+func marshalSelectedModels(models map[config.SelectedModelType]config.SelectedModel) (string, error) {
+	if len(models) == 0 {
+		return "", nil
+	}
+	data, err := json.Marshal(models)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func unmarshalSelectedModels(data string) (map[config.SelectedModelType]config.SelectedModel, error) {
+	if data == "" {
+		return nil, nil
+	}
+	var models map[config.SelectedModelType]config.SelectedModel
+	if err := json.Unmarshal([]byte(data), &models); err != nil {
+		return nil, err
+	}
+	return models, nil
+}
+
+// marshalModelUsage returns "" for an empty/nil map so the column stays
+// NULL in SQLite (same convention as todos/selected_models).
+func marshalModelUsage(usage map[string]*ModelUsage) (string, error) {
+	if len(usage) == 0 {
+		return "", nil
+	}
+	data, err := json.Marshal(usage)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func unmarshalModelUsage(data string) (map[string]*ModelUsage, error) {
+	if data == "" {
+		return nil, nil
+	}
+	var usage map[string]*ModelUsage
+	if err := json.Unmarshal([]byte(data), &usage); err != nil {
+		return nil, err
+	}
+	return usage, nil
+}
+
+// marshalLoadedSkills serializes the per-session loaded-skill name set
+// to JSON.  Empty / nil slice returns "" so the storage layer can
+// write a SQL NULL (consistent with the rest of the JSON columns on
+// this row).  Order is preserved verbatim from the slice; load_skill
+// appends in observation order so future-self can reconstruct the
+// rough timeline of when skills got pulled in.
+func marshalLoadedSkills(names []string) (string, error) {
+	if len(names) == 0 {
+		return "", nil
+	}
+	data, err := json.Marshal(names)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func unmarshalLoadedSkills(data string) ([]string, error) {
+	if data == "" {
+		return nil, nil
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(data), &names); err != nil {
+		return nil, err
+	}
+	return names, nil
+}
+
+func NewService(q *db.Queries, conn *sql.DB, workingDirs ...string) Service {
+	workingDir := ""
+	if len(workingDirs) > 0 {
+		workingDir = workingDirs[0]
+	}
+	broker := pubsub.NewBroker[Session]()
+	return &service{
+		Broker:          broker,
+		db:              conn,
+		q:               q,
+		workingDir:      workingDir,
+		estimatedUsage:  make(map[string]bool),
+		reclaimInterval: defaultReclaimInterval,
+	}
 }
 
 // MCPDisabledServers returns the MCP servers disabled for this
@@ -621,18 +919,6 @@ func ListSkillOverrides(ctx context.Context, conn *sql.DB) (disabled, enabled []
 		return nil, nil, err
 	}
 	return disabled, enabled, nil
-}
-
-func NewService(q *db.Queries, conn *sql.DB) Service {
-	broker := pubsub.NewBroker[Session]()
-	return &service{
-		Broker:         broker,
-		db:             conn,
-		q:              q,
-		estimatedUsage: make(map[string]bool),
-
-		reclaimInterval: defaultReclaimInterval,
-	}
 }
 
 // CreateAgentToolSessionID creates a session ID for agent tool sessions using the format "messageID$$toolCallID"

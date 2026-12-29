@@ -149,7 +149,7 @@ type App struct {
 // interactive, so it calls InitCoderAgent or InitCoderAgentNonInteractive.
 func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager) *App {
 	q := db.New(conn)
-	sessions := session.NewService(q, conn)
+	sessions := session.NewService(q, conn, store.WorkingDir())
 	messages := message.NewService(q)
 	files := history.NewService(q, conn)
 	cfg := store.Config()

@@ -2160,6 +2160,40 @@ func protoToTodos(todos []proto.Todo) []session.Todo {
 	return out
 }
 
+func protoToModelUsage(in map[string]*proto.ModelUsage) map[string]*session.ModelUsage {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]*session.ModelUsage, len(in))
+	for key, u := range in {
+		out[key] = &session.ModelUsage{
+			Provider: u.Provider, Model: u.Model, Role: u.Role,
+			InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+			CacheCreationTokens: u.CacheCreationTokens, CacheReadTokens: u.CacheReadTokens,
+			ReasoningTokens: u.ReasoningTokens, Cost: u.Cost,
+			FirstUsed: u.FirstUsed, LastUsed: u.LastUsed,
+		}
+	}
+	return out
+}
+
+func modelUsageToProto(in map[string]*session.ModelUsage) map[string]*proto.ModelUsage {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]*proto.ModelUsage, len(in))
+	for key, u := range in {
+		out[key] = &proto.ModelUsage{
+			Provider: u.Provider, Model: u.Model, Role: u.Role,
+			InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+			CacheCreationTokens: u.CacheCreationTokens, CacheReadTokens: u.CacheReadTokens,
+			ReasoningTokens: u.ReasoningTokens, Cost: u.Cost,
+			FirstUsed: u.FirstUsed, LastUsed: u.LastUsed,
+		}
+	}
+	return out
+}
+
 func protoToFile(f proto.File) history.File {
 	return history.File{
 		ID:        f.ID,
@@ -2241,11 +2275,12 @@ func protoToMessage(m proto.Message) message.Message {
 			})
 		case proto.SubAgentReport:
 			msg.Parts = append(msg.Parts, message.SubAgentReport{
-				Label:  v.Label,
-				Output: v.Output,
-				Failed: v.Failed,
-				Model:  v.Model,
-				Job:    v.Job,
+				Label:   v.Label,
+				Output:  v.Output,
+				Failed:  v.Failed,
+				Model:   v.Model,
+				MidTurn: v.MidTurn,
+				Job:     v.Job,
 			})
 		}
 	}

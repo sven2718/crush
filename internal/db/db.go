@@ -189,6 +189,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.renameSessionStmt, err = db.PrepareContext(ctx, renameSession); err != nil {
 		return nil, fmt.Errorf("error preparing query RenameSession: %w", err)
 	}
+	if q.getSessionTurnContextStmt, err = db.PrepareContext(ctx, getSessionTurnContext); err != nil {
+		return nil, fmt.Errorf("error preparing query GetSessionTurnContext: %w", err)
+	}
+	if q.saveSessionTurnContextStmt, err = db.PrepareContext(ctx, saveSessionTurnContext); err != nil {
+		return nil, fmt.Errorf("error preparing query SaveSessionTurnContext: %w", err)
+	}
 	if q.setSessionChannelStmt, err = db.PrepareContext(ctx, setSessionChannel); err != nil {
 		return nil, fmt.Errorf("error preparing query SetSessionChannel: %w", err)
 	}
@@ -201,8 +207,11 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.updateSessionStmt, err = db.PrepareContext(ctx, updateSession); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateSession: %w", err)
 	}
-	if q.updateSessionTitleAndUsageStmt, err = db.PrepareContext(ctx, updateSessionTitleAndUsage); err != nil {
-		return nil, fmt.Errorf("error preparing query UpdateSessionTitleAndUsage: %w", err)
+	if q.updateSessionSelectedModelsStmt, err = db.PrepareContext(ctx, updateSessionSelectedModels); err != nil {
+		return nil, fmt.Errorf("error preparing query UpdateSessionSelectedModels: %w", err)
+	}
+	if q.updateSessionLoadedSkillsStmt, err = db.PrepareContext(ctx, updateSessionLoadedSkills); err != nil {
+		return nil, fmt.Errorf("error preparing query UpdateSessionLoadedSkills: %w", err)
 	}
 	return &q, nil
 }
@@ -489,6 +498,16 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing setSessionChannelStmt: %w", cerr)
 		}
 	}
+	if q.getSessionTurnContextStmt != nil {
+		if cerr := q.getSessionTurnContextStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getSessionTurnContextStmt: %w", cerr)
+		}
+	}
+	if q.saveSessionTurnContextStmt != nil {
+		if cerr := q.saveSessionTurnContextStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing saveSessionTurnContextStmt: %w", cerr)
+		}
+	}
 	if q.setSessionCheckpointStmt != nil {
 		if cerr := q.setSessionCheckpointStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing setSessionCheckpointStmt: %w", cerr)
@@ -502,6 +521,16 @@ func (q *Queries) Close() error {
 	if q.updateSessionStmt != nil {
 		if cerr := q.updateSessionStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing updateSessionStmt: %w", cerr)
+		}
+	}
+	if q.updateSessionSelectedModelsStmt != nil {
+		if cerr := q.updateSessionSelectedModelsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing updateSessionSelectedModelsStmt: %w", cerr)
+		}
+	}
+	if q.updateSessionLoadedSkillsStmt != nil {
+		if cerr := q.updateSessionLoadedSkillsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing updateSessionLoadedSkillsStmt: %w", cerr)
 		}
 	}
 	if q.updateSessionTitleAndUsageStmt != nil {
@@ -604,9 +633,13 @@ type Queries struct {
 	recordFileReadStmt                   *sql.Stmt
 	renameSessionStmt                    *sql.Stmt
 	setSessionChannelStmt                *sql.Stmt
+	getSessionTurnContextStmt            *sql.Stmt
+	saveSessionTurnContextStmt           *sql.Stmt
 	setSessionCheckpointStmt             *sql.Stmt
 	updateMessageStmt                    *sql.Stmt
 	updateSessionStmt                    *sql.Stmt
+	updateSessionSelectedModelsStmt      *sql.Stmt
+	updateSessionLoadedSkillsStmt        *sql.Stmt
 	updateSessionTitleAndUsageStmt       *sql.Stmt
 }
 
@@ -672,6 +705,8 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		setSessionCheckpointStmt:             q.setSessionCheckpointStmt,
 		updateMessageStmt:                    q.updateMessageStmt,
 		updateSessionStmt:                    q.updateSessionStmt,
+		updateSessionSelectedModelsStmt:      q.updateSessionSelectedModelsStmt,
+		updateSessionLoadedSkillsStmt:        q.updateSessionLoadedSkillsStmt,
 		updateSessionTitleAndUsageStmt:       q.updateSessionTitleAndUsageStmt,
 	}
 }

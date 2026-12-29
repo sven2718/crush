@@ -95,11 +95,19 @@ func TestFromDBItemDecodesInPlace(t *testing.T) {
 func TestListDecodesLikeLegacy(t *testing.T) {
 	t.Parallel()
 
-	svc, sessionID := newTestService(t)
-	impl := svc.(*service)
 	ctx := t.Context()
+	dir := t.TempDir()
+	conn, err := db.Connect(ctx, dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Release(dir) })
+	q := db.New(conn)
+	const sessionID = "decode-test"
+	_, err = q.CreateSession(ctx, db.CreateSessionParams{ID: sessionID, Title: "test"})
+	require.NoError(t, err)
+	svc := NewService(q)
+	impl := svc.(*service)
 
-	_, err := svc.Create(ctx, sessionID, CreateMessageParams{
+	_, err = svc.Create(ctx, sessionID, CreateMessageParams{
 		Role:  User,
 		Parts: []ContentPart{TextContent{Text: "Fix \"it\"\n\tplease ✨"}},
 	})

@@ -8,6 +8,7 @@ INSERT INTO sessions (
     completion_tokens,
     cost,
     summary_message_id,
+    git_status,
     updated_at,
     created_at
 ) VALUES (
@@ -19,6 +20,7 @@ INSERT INTO sessions (
     ?,
     ?,
     null,
+    ?,
     strftime('%s', 'now'),
     strftime('%s', 'now')
 ) RETURNING *;
@@ -42,9 +44,12 @@ WHERE parent_session_id is NULL
 ORDER BY updated_at DESC;
 
 -- name: UpdateSession :one
--- title and channel are deliberately not written here: RenameSession and
--- SetSessionChannel own them, so a load-modify-Save cycle with a stale
--- session cannot clobber a rename or the channel the coordinator just set.
+-- Tooling note: stock sqlc rejects UPDATE ... RETURNING for sqlite, so the
+-- code in internal/db/*.sql.go is kept in sync by hand.
+--
+-- Title and channel are deliberately not written here: RenameSession and
+-- SetSessionChannel own those columns, so a load-modify-Save cycle cannot
+-- clobber a freshly generated title or newly bound channel with stale state.
 UPDATE sessions
 SET
     prompt_tokens = ?,
@@ -54,7 +59,12 @@ SET
     prev_summary_message_id = ?,
     prev_summary_cut_message_id = ?,
     cost = ?,
-    todos = ?
+    todos = ?,
+    selected_models = ?,
+    model_usage = ?,
+    loaded_skills = ?,
+    git_status = ?,
+    system_prompt = ?
 WHERE id = ?
 RETURNING *;
 
@@ -64,16 +74,25 @@ SET channel = ?
 WHERE id = ?
 RETURNING *;
 
--- name: UpdateSessionTitleAndUsage :exec
+-- name: UpdateSessionSelectedModels :exec
+-- Narrow update used by the model-picker / reasoning / thinking flows
+-- to pin the active session's preferred model without round-tripping
+-- the rest of the session row.  Does not bump updated_at, since
+-- swapping models should not re-sort the session list.
 UPDATE sessions
-SET
-    title = ?,
-    prompt_tokens = prompt_tokens + ?,
-    completion_tokens = completion_tokens + ?,
-    cost = cost + ?,
-    updated_at = strftime('%s', 'now')
+SET selected_models = ?
 WHERE id = ?;
 
+-- name: UpdateSessionLoadedSkills :exec
+-- Narrow update used by the load_skill tool.  Mirrors
+-- UpdateSessionSelectedModels in shape: a single-column UPDATE that
+-- writes the new JSON-encoded loaded-skill set without touching
+-- usage/cost/todos and without bumping updated_at (the session list
+-- shouldn't reorder just because the model decided to consult a
+-- skill mid-conversation).
+UPDATE sessions
+SET loaded_skills = ?
+WHERE id = ?;
 
 -- name: SetSessionCheckpoint :one
 -- Writes only what compaction owns, so a rename or a cost added while the

@@ -181,6 +181,13 @@ func (c *scriptedCoordinator) RunAccepted(ctx context.Context, accept *agent.Acc
 	return c.Run(ctx, sessionID, prompt, attachments...)
 }
 
+func (c *scriptedCoordinator) Resume(ctx context.Context, sessionID string) (*fantasy.AgentResult, error) {
+	return nil, nil
+}
+func (c *scriptedCoordinator) ResumeAccepted(ctx context.Context, accept *agent.AcceptedRun, sessionID string) (*fantasy.AgentResult, error) {
+	return nil, nil
+}
+
 func (c *scriptedCoordinator) BeginAccepted(string) *agent.AcceptedRun { return nil }
 
 func (c *scriptedCoordinator) CancelClient(string, string) {}
@@ -230,7 +237,6 @@ func (c *scriptedCoordinator) Model() agent.Model                              {
 func (c *scriptedCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
 	return agent.Model{}, nil
 }
-
 func (c *scriptedCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
 	return nil
 }
@@ -242,6 +248,7 @@ func (c *scriptedCoordinator) UpdateModels(context.Context) error            { r
 func (c *scriptedCoordinator) SetMainAgent(string) error                     { return nil }
 func (c *scriptedCoordinator) MainAgent() string                             { return "" }
 func (c *scriptedCoordinator) GenerateTitle(context.Context, string, string) {}
+func (c *scriptedCoordinator) ResampleTitle(context.Context, string) error   { return nil }
 func (c *scriptedCoordinator) SetHostContext(proto.HostContext)              {}
 func (c *scriptedCoordinator) HostContext() proto.HostContext                { return proto.HostContext{} }
 

@@ -79,6 +79,8 @@ type Querier interface {
 	MaxLedgerSeq(ctx context.Context, sessionID string) (int64, error)
 	RecordFileRead(ctx context.Context, arg RecordFileReadParams) error
 	RenameSession(ctx context.Context, arg RenameSessionParams) (Session, error)
+	GetSessionTurnContext(ctx context.Context, id string) (GetSessionTurnContextRow, error)
+	SaveSessionTurnContext(ctx context.Context, arg SaveSessionTurnContextParams) error
 	SetSessionChannel(ctx context.Context, arg SetSessionChannelParams) (Session, error)
 	// Writes only what compaction owns, so a rename or a cost added while the
 	// checkpoint was being written survives.
@@ -88,7 +90,8 @@ type Querier interface {
 	// SetSessionChannel own them, so a load-modify-Save cycle with a stale
 	// session cannot clobber a rename or the channel the coordinator just set.
 	UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error)
-	UpdateSessionTitleAndUsage(ctx context.Context, arg UpdateSessionTitleAndUsageParams) error
+	UpdateSessionSelectedModels(ctx context.Context, arg UpdateSessionSelectedModelsParams) error
+	UpdateSessionLoadedSkills(ctx context.Context, arg UpdateSessionLoadedSkillsParams) error
 }
 
 var _ Querier = (*Queries)(nil)

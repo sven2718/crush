@@ -282,6 +282,7 @@ func runNonInteractive(
 	}
 	if continueSessionID != "" || useLast {
 		slog.Info("Continuing session for non-interactive run", "session_id", sess.ID)
+
 	} else {
 		slog.Info("Created session for non-interactive run", "session_id", sess.ID)
 	}

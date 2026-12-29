@@ -71,6 +71,13 @@ func (s *runCoordinator) RunAccepted(ctx context.Context, accept *agent.Accepted
 	return s.Run(ctx, sessionID, prompt, attachments...)
 }
 
+func (s *runCoordinator) Resume(ctx context.Context, sessionID string) (*fantasy.AgentResult, error) {
+	return nil, nil
+}
+func (s *runCoordinator) ResumeAccepted(ctx context.Context, accept *agent.AcceptedRun, sessionID string) (*fantasy.AgentResult, error) {
+	return nil, nil
+}
+
 func (s *runCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun {
 	return nil
 }
@@ -116,6 +123,7 @@ func (s *runCoordinator) SetSessionSmallModel(context.Context, string, config.Se
 }
 func (s *runCoordinator) UpdateModels(context.Context) error            { return nil }
 func (s *runCoordinator) GenerateTitle(context.Context, string, string) {}
+func (s *runCoordinator) ResampleTitle(context.Context, string) error   { return nil }
 func (s *runCoordinator) SetHostContext(proto.HostContext)              {}
 func (s *runCoordinator) HostContext() proto.HostContext                { return proto.HostContext{} }
 

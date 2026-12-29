@@ -38,6 +38,13 @@ func (c *errorCoordinator) RunAccepted(ctx context.Context, accept *agent.Accept
 	return nil, c.err
 }
 
+func (c *errorCoordinator) Resume(ctx context.Context, sessionID string) (*fantasy.AgentResult, error) {
+	return nil, nil
+}
+func (c *errorCoordinator) ResumeAccepted(ctx context.Context, accept *agent.AcceptedRun, sessionID string) (*fantasy.AgentResult, error) {
+	return nil, nil
+}
+
 func (c *errorCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun { return nil }
 func (c *errorCoordinator) CancelClient(string, string)                       {}
 
@@ -56,6 +63,7 @@ func (c *errorCoordinator) UpdateModels(context.Context) error              { re
 func (c *errorCoordinator) SetMainAgent(string) error                       { return nil }
 func (c *errorCoordinator) MainAgent() string                               { return "" }
 func (c *errorCoordinator) GenerateTitle(context.Context, string, string)   {}
+func (c *errorCoordinator) ResampleTitle(context.Context, string) error     { return nil }
 func (c *errorCoordinator) SetHostContext(proto.HostContext)                {}
 func (c *errorCoordinator) HostContext() proto.HostContext                  { return proto.HostContext{} }
 

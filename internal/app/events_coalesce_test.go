@@ -21,7 +21,7 @@ func TestEventsCoalesceMessageUpdates(t *testing.T) {
 	t.Cleanup(app.ShutdownForTest)
 	msgs := pubsub.NewCoalescingBroker(message.CoalesceKey)
 	t.Cleanup(msgs.Shutdown)
-	app.subscribe(app.eventsCtx, "messages", msgs.Subscribe)
+	subscribe(app, app.eventsCtx, "messages", msgs.Subscribe)
 	events := app.Events(t.Context())
 	require.Eventually(t, func() bool { return msgs.GetSubscriberCount() == 1 }, time.Second, time.Millisecond)
 

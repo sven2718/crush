@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const MaxPersistedBytesForTest = maxPersistedBytes
+
 func TestTruncateForPersist_KeepsSmallOutput(t *testing.T) {
 	out := "\x1b[31mhello\x1b[0m\nworld\n"
 	require.Equal(t, out, TruncateForPersist(out, ""))

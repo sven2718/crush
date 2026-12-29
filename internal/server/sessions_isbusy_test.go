@@ -38,6 +38,13 @@ func (s *stubCoordinator) RunAccepted(ctx context.Context, accept *agent.Accepte
 	return nil, nil
 }
 
+func (s *stubCoordinator) Resume(ctx context.Context, sessionID string) (*fantasy.AgentResult, error) {
+	return nil, nil
+}
+func (s *stubCoordinator) ResumeAccepted(ctx context.Context, accept *agent.AcceptedRun, sessionID string) (*fantasy.AgentResult, error) {
+	return nil, nil
+}
+
 func (s *stubCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun {
 	return nil
 }
@@ -85,6 +92,7 @@ func (s *stubCoordinator) UpdateModels(context.Context) error            { retur
 func (s *stubCoordinator) SetMainAgent(string) error                     { return nil }
 func (s *stubCoordinator) MainAgent() string                             { return "" }
 func (s *stubCoordinator) GenerateTitle(context.Context, string, string) {}
+func (s *stubCoordinator) ResampleTitle(context.Context, string) error   { return nil }
 func (s *stubCoordinator) SetHostContext(proto.HostContext)              {}
 func (s *stubCoordinator) HostContext() proto.HostContext                { return proto.HostContext{} }
 

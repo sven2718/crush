@@ -18,7 +18,7 @@ func TestEstimatedUsageStateSurvivesFetchModifySave(t *testing.T) {
 	conn, err := db.Connect(t.Context(), dataDir)
 	require.NoError(t, err)
 
-	sessions := NewService(db.New(conn), conn)
+	sessions := NewService(db.New(conn), conn, "")
 
 	created, err := sessions.Create(t.Context(), "test")
 	require.NoError(t, err)
@@ -195,7 +195,7 @@ func TestEstimatedUsageStateCanBeClearedByExplicitSave(t *testing.T) {
 	conn, err := db.Connect(t.Context(), dataDir)
 	require.NoError(t, err)
 
-	sessions := NewService(db.New(conn), conn)
+	sessions := NewService(db.New(conn), conn, "")
 
 	created, err := sessions.Create(t.Context(), "test")
 	require.NoError(t, err)
@@ -215,6 +215,56 @@ func TestEstimatedUsageStateCanBeClearedByExplicitSave(t *testing.T) {
 	refetched, err := sessions.Get(t.Context(), created.ID)
 	require.NoError(t, err)
 	require.False(t, refetched.EstimatedUsage)
+}
+
+// TestSaveDoesNotClobberTitle asserts the contract that service.Save
+// never writes the `title` column.  Title is owned by Rename; the
+// agent's title-generation goroutine writes through Rename while the
+// main agent loop does Get → mutate cost → Save in parallel.  Before
+// this contract existed, the Save's `title = ?` clause would clobber
+// a freshly-generated title with the stale in-memory copy whenever
+// the Rename happened to land between the Get and the Save.
+//
+// The test is deterministic - we sequence the Rename in between the
+// Get and the Save by hand - because the SQLite serialization order
+// is exactly what the agent loop's sessionLock guarantees: the two
+// writes are serialized but the in-memory snapshot the loop carries
+// is older than the racing Rename.
+func TestSaveDoesNotClobberTitle(t *testing.T) {
+	ctx := t.Context()
+	conn, err := db.Connect(ctx, t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { conn.Close() })
+
+	svc := NewService(db.New(conn), conn, "")
+
+	sess, err := svc.Create(ctx, "Untitled Session")
+	require.NoError(t, err)
+
+	// Agent loop reads the session row; title is stale in memory.
+	stale, err := svc.Get(ctx, sess.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Untitled Session", stale.Title)
+
+	// Title-generation goroutine wins the race and writes the real
+	// title via Rename.
+	_, err = svc.Rename(ctx, sess.ID, "Real Title")
+	require.NoError(t, err)
+
+	// Agent loop now mutates cost and calls Save.  Save must NOT
+	// write title back, even though stale.Title carries the
+	// pre-Rename value.
+	stale.Cost += 0.42
+	saved, err := svc.Save(ctx, stale)
+	require.NoError(t, err)
+	require.Equal(t, "Real Title", saved.Title, "Save returned stale title")
+	require.InEpsilon(t, 0.42, saved.Cost, 1e-9)
+
+	// Source-of-truth check from the DB.
+	final, err := svc.Get(ctx, sess.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Real Title", final.Title, "Save clobbered the freshly-renamed title")
+	require.InEpsilon(t, 0.42, final.Cost, 1e-9)
 }
 
 func TestSkillDisabledRoundTrip(t *testing.T) {
@@ -285,6 +335,7 @@ func TestSaveDoesNotClobberTitleOrChannel(t *testing.T) {
 	// A fetch-modify-Save cycle whose snapshot predates the rename and the
 	// binding must not undo them: UpdateSession writes neither.
 	// RenameSession and SetSessionChannel own them.
+	created.Title = "stale title"
 	created.Cost = 1
 	saved, err := sessions.Save(t.Context(), created)
 	require.NoError(t, err)

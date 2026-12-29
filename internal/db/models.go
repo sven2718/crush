@@ -4,9 +4,7 @@
 
 package db
 
-import (
-	"database/sql"
-)
+import "database/sql"
 
 type CompactionLedger struct {
 	ID        string `json:"id"`
@@ -36,14 +34,6 @@ type File struct {
 	Version   int64  `json:"version"`
 	CreatedAt int64  `json:"created_at"`
 	UpdatedAt int64  `json:"updated_at"`
-}
-
-type McpDisabledServer struct {
-	Name string `json:"name"`
-}
-
-type McpEnabledServer struct {
-	Name string `json:"name"`
 }
 
 type Message struct {
@@ -85,6 +75,7 @@ type Session struct {
 	SummaryMessageID        sql.NullString `json:"summary_message_id"`
 	Todos                   sql.NullString `json:"todos"`
 	Channel                 sql.NullString `json:"channel"`
+	SystemPrompt            sql.NullString `json:"system_prompt"`
 	SummaryCutMessageID     sql.NullString `json:"summary_cut_message_id"`
 	PrevSummaryMessageID    sql.NullString `json:"prev_summary_message_id"`
 	PrevSummaryCutMessageID sql.NullString `json:"prev_summary_cut_message_id"`

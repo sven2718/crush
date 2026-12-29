@@ -53,6 +53,13 @@ func (c *blockingCoordinator) RunAccepted(ctx context.Context, accept *agent.Acc
 	return nil, nil
 }
 
+func (c *blockingCoordinator) Resume(ctx context.Context, sessionID string) (*fantasy.AgentResult, error) {
+	return nil, nil
+}
+func (c *blockingCoordinator) ResumeAccepted(ctx context.Context, accept *agent.AcceptedRun, sessionID string) (*fantasy.AgentResult, error) {
+	return nil, nil
+}
+
 func (c *blockingCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun { return nil }
 func (c *blockingCoordinator) CancelClient(string, string)                       {}
 
@@ -70,6 +77,7 @@ func (c *blockingCoordinator) Model() agent.Model                              {
 func (c *blockingCoordinator) UpdateModels(context.Context) error              { return nil }
 func (c *blockingCoordinator) MainAgent() string                               { return "" }
 func (c *blockingCoordinator) GenerateTitle(context.Context, string, string)   {}
+func (c *blockingCoordinator) ResampleTitle(context.Context, string) error     { return nil }
 func (c *blockingCoordinator) SetHostContext(proto.HostContext)                {}
 func (c *blockingCoordinator) HostContext() proto.HostContext                  { return proto.HostContext{} }
 

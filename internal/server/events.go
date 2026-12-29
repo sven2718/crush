@@ -431,10 +431,79 @@ func sessionToProto(s session.Session) proto.Session {
 		EstimatedUsage:   s.EstimatedUsage,
 		Cost:             s.Cost,
 		Todos:            todosToProto(s.Todos),
+		SelectedModels:   s.SelectedModels,
+		ModelUsage:       modelUsageToProto(s.ModelUsage),
+		LoadedSkills:     s.LoadedSkills,
+		GitStatus:        s.GitStatus,
+		SystemPrompt:     s.SystemPrompt,
 		Channel:          s.Channel,
 		CreatedAt:        s.CreatedAt,
 		UpdatedAt:        s.UpdatedAt,
 	}
+}
+
+func modelUsageToProto(in map[string]*session.ModelUsage) map[string]*proto.ModelUsage {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]*proto.ModelUsage, len(in))
+	for key, u := range in {
+		out[key] = &proto.ModelUsage{
+			Provider: u.Provider, Model: u.Model, Role: u.Role,
+			InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+			CacheCreationTokens: u.CacheCreationTokens, CacheReadTokens: u.CacheReadTokens,
+			ReasoningTokens: u.ReasoningTokens, Cost: u.Cost,
+			FirstUsed: u.FirstUsed, LastUsed: u.LastUsed,
+		}
+	}
+	return out
+}
+
+func protoToModelUsage(in map[string]*proto.ModelUsage) map[string]*session.ModelUsage {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]*session.ModelUsage, len(in))
+	for key, u := range in {
+		out[key] = &session.ModelUsage{
+			Provider: u.Provider, Model: u.Model, Role: u.Role,
+			InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+			CacheCreationTokens: u.CacheCreationTokens, CacheReadTokens: u.CacheReadTokens,
+			ReasoningTokens: u.ReasoningTokens, Cost: u.Cost,
+			FirstUsed: u.FirstUsed, LastUsed: u.LastUsed,
+		}
+	}
+	return out
+}
+
+func protoToSession(s proto.Session) session.Session {
+	sess := session.Session{
+		ID:               s.ID,
+		ParentSessionID:  s.ParentSessionID,
+		Title:            s.Title,
+		SummaryMessageID: s.SummaryMessageID,
+		MessageCount:     s.MessageCount,
+		PromptTokens:     s.PromptTokens,
+		CompletionTokens: s.CompletionTokens,
+		EstimatedUsage:   s.EstimatedUsage,
+		Cost:             s.Cost,
+		SelectedModels:   s.SelectedModels,
+		ModelUsage:       protoToModelUsage(s.ModelUsage),
+		LoadedSkills:     s.LoadedSkills,
+		GitStatus:        s.GitStatus,
+		SystemPrompt:     s.SystemPrompt,
+		Channel:          s.Channel,
+		CreatedAt:        s.CreatedAt,
+		UpdatedAt:        s.UpdatedAt,
+	}
+	for _, t := range s.Todos {
+		sess.Todos = append(sess.Todos, session.Todo{
+			Content:    t.Content,
+			Status:     session.TodoStatus(t.Status),
+			ActiveForm: t.ActiveForm,
+		})
+	}
+	return sess
 }
 
 // isSessionBusy reports whether the given workspace has an in-flight
@@ -557,11 +626,12 @@ func messageToProto(m message.Message) proto.Message {
 			})
 		case message.SubAgentReport:
 			msg.Parts = append(msg.Parts, proto.SubAgentReport{
-				Label:  v.Label,
-				Output: v.Output,
-				Failed: v.Failed,
-				Model:  v.Model,
-				Job:    v.Job,
+				Label:   v.Label,
+				Output:  v.Output,
+				Failed:  v.Failed,
+				Model:   v.Model,
+				MidTurn: v.MidTurn,
+				Job:     v.Job,
 			})
 		}
 	}
