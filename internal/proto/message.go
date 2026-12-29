@@ -206,6 +206,8 @@ type SubAgentReport struct {
 	Failed bool   `json:"failed,omitempty"`
 	// Model is provider/model, for display.
 	Model string `json:"model,omitempty"`
+	// MidTurn records that the report was folded into an active turn.
+	MidTurn bool `json:"mid_turn,omitempty"`
 	// Job is the background shell ID when a finished job sent the report.
 	Job string `json:"job,omitempty"`
 }
@@ -262,14 +264,25 @@ func (m *Message) Content() TextContent {
 	return TextContent{}
 }
 
-// ReasoningContent returns the first reasoning content part.
+// ReasoningContent returns the message's reasoning as one value: the
+// text of every reasoning block joined, running from the first block's
+// start to the last block's finish.
 func (m *Message) ReasoningContent() ReasoningContent {
+	var merged ReasoningContent
+	found := false
 	for _, part := range m.Parts {
-		if c, ok := part.(ReasoningContent); ok {
-			return c
+		c, ok := part.(ReasoningContent)
+		if !ok {
+			continue
 		}
+		if !found {
+			merged, found = c, true
+			continue
+		}
+		merged.Thinking += c.Thinking
+		merged.FinishedAt = c.FinishedAt
 	}
-	return ReasoningContent{}
+	return merged
 }
 
 // ImageURLContent returns all image URL content parts.

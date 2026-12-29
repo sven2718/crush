@@ -356,25 +356,59 @@ func (m *Message) Content() TextContent {
 	return TextContent{}
 }
 
-// ReasoningContent returns the first reasoning part that has visible text,
-// or the first reasoning part when none does. Redacted blocks have no text
-// and must not hide the thinking that follows them.
+// ReasoningContent returns the message's reasoning as one value, for
+// display and timing: the text of every reasoning block joined, running
+// from the first block's start to the last block's finish. Replay needs
+// the blocks apart; see ReasoningContents.
 func (m *Message) ReasoningContent() ReasoningContent {
-	var first *ReasoningContent
+	blocks := m.ReasoningContents()
+	if len(blocks) == 0 {
+		return ReasoningContent{}
+	}
+	merged := blocks[0]
+	for _, c := range blocks[1:] {
+		merged.Thinking += c.Thinking
+		merged.FinishedAt = c.FinishedAt
+	}
+	return merged
+}
+
+// ReasoningContents returns the message's reasoning blocks in the order
+// the provider produced them. A provider may think more than once in a
+// single response, and each block carries its own replay data (Anthropic
+// signs each one separately), so they are stored and replayed one by one.
+func (m *Message) ReasoningContents() []ReasoningContent {
+	var blocks []ReasoningContent
 	for _, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
-			if c.Thinking != "" {
-				return c
-			}
-			if first == nil {
-				first = &c
-			}
+			blocks = append(blocks, c)
 		}
 	}
-	if first != nil {
-		return *first
+	return blocks
+}
+
+// lastReasoning returns the index of the most recent reasoning block,
+// the one streaming updates apply to, or -1 if there is none.
+func (m *Message) lastReasoning() int {
+	for i := len(m.Parts) - 1; i >= 0; i-- {
+		if _, ok := m.Parts[i].(ReasoningContent); ok {
+			return i
+		}
 	}
-	return ReasoningContent{}
+	return -1
+}
+
+// updateReasoning applies fn to the most recent reasoning block, adding
+// an empty one first if the message has none.
+func (m *Message) updateReasoning(fn func(*ReasoningContent)) {
+	i := m.lastReasoning()
+	if i < 0 {
+		m.Parts = append(m.Parts, ReasoningContent{})
+		i = len(m.Parts) - 1
+	}
+	c := m.Parts[i].(ReasoningContent)
+	fn(&c)
+	m.Parts[i] = c
 }
 
 func (m *Message) ImageURLContent() []ImageURLContent {
@@ -491,6 +525,10 @@ func (m *Message) AppendContent(delta string) {
 	}
 }
 
+// AppendReasoningContent adds streamed text to the reasoning block in
+// progress. Text arriving after a block has finished opens a new block:
+// a finished block is sealed, since its signature covers exactly the
+// text it was given.
 func (m *Message) AppendReasoningContent(delta string) {
 	if i := m.lastReasoning(); i < 0 || m.Parts[i].(ReasoningContent).FinishedAt != 0 || m.Parts[i].(ReasoningContent).RedactedData != "" {
 		m.Parts = append(m.Parts, ReasoningContent{
@@ -499,44 +537,25 @@ func (m *Message) AppendReasoningContent(delta string) {
 		})
 		return
 	}
-	m.Parts = append(m.Parts, ReasoningContent{
-		Thinking:  delta,
-		StartedAt: time.Now().Unix(),
+	m.updateReasoning(func(c *ReasoningContent) {
+		c.Thinking += delta
 	})
 }
 
-// textReasoning returns the index of the first reasoning part that is not a
-// redacted block, or -1. Redacted blocks are opaque and take no text or
-// signature.
-func (m *Message) textReasoning() int {
-	for i, part := range m.Parts {
-		if c, ok := part.(ReasoningContent); ok && c.RedactedData == "" {
-			return i
-		}
-	}
-	return -1
-}
-
 func (m *Message) AppendThoughtSignature(signature string, toolCallID string) {
-	for i, part := range m.Parts {
-		if c, ok := part.(ReasoningContent); ok {
-			c.ThoughtSignature += signature
-			c.ToolID = toolCallID
-			m.Parts[i] = c
-			return
-		}
-	}
-	m.Parts = append(m.Parts, ReasoningContent{ThoughtSignature: signature})
+	m.updateReasoning(func(c *ReasoningContent) {
+		c.ThoughtSignature += signature
+		c.ToolID = toolCallID
+	})
 }
 
 func (m *Message) AppendReasoningSignature(signature string) {
-	if i := m.textReasoning(); i >= 0 {
-		c := m.Parts[i].(ReasoningContent)
-		c.Signature += signature
-		m.Parts[i] = c
-		return
+	if i := m.lastReasoning(); i >= 0 && m.Parts[i].(ReasoningContent).RedactedData != "" {
+		m.Parts = append(m.Parts, ReasoningContent{})
 	}
-	m.Parts = append(m.Parts, ReasoningContent{Signature: signature})
+	m.updateReasoning(func(c *ReasoningContent) {
+		c.Signature += signature
+	})
 }
 
 // AppendRedactedReasoning stores a redacted thinking block. It fills the
@@ -557,25 +576,22 @@ func (m *Message) AppendRedactedReasoning(data string) {
 }
 
 func (m *Message) SetReasoningResponsesData(data *openai.ResponsesReasoningMetadata) {
-	for i, part := range m.Parts {
-		if c, ok := part.(ReasoningContent); ok {
-			c.ResponsesData = data
-			m.Parts[i] = c
-			return
-		}
+	if m.lastReasoning() < 0 {
+		return
 	}
+	m.updateReasoning(func(c *ReasoningContent) {
+		c.ResponsesData = data
+	})
 }
 
+// FinishThinking seals the reasoning block in progress, if there is one.
 func (m *Message) FinishThinking() {
-	for i, part := range m.Parts {
-		if c, ok := part.(ReasoningContent); ok {
-			if c.FinishedAt == 0 {
-				c.FinishedAt = time.Now().Unix()
-				m.Parts[i] = c
-			}
-			return
-		}
+	if i := m.lastReasoning(); i < 0 || m.Parts[i].(ReasoningContent).FinishedAt != 0 {
+		return
 	}
+	m.updateReasoning(func(c *ReasoningContent) {
+		c.FinishedAt = time.Now().Unix()
+	})
 }
 
 func (m *Message) ThinkingDuration() time.Duration {
