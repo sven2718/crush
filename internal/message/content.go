@@ -831,6 +831,8 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 			Role:    fantasy.MessageRoleUser,
 			Content: parts,
 		})
+	case System:
+		messages = append(messages, fantasy.NewSystemMessage(m.Content().Text))
 	case Assistant:
 		var parts []fantasy.MessagePart
 		text := m.Content().Text

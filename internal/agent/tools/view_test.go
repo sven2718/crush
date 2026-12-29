@@ -372,8 +372,77 @@ type mockFileTracker struct{}
 
 func (mockFileTracker) RecordRead(context.Context, string, string) {}
 
-func (m mockFileTracker) LastReadTime(ctx context.Context, sessionID, path string) time.Time {
-	return time.Time{}
+func (mockFileTracker) LastReadTime(context.Context, string, string) time.Time { return time.Time{} }
+
+func (mockFileTracker) ListReadFiles(context.Context, string) ([]string, error) { return nil, nil }
+
+func TestReadBuiltinFile(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reads crush-config skill", func(t *testing.T) {
+		t.Parallel()
+
+		resp, err := readBuiltinFile(ViewParams{
+			FilePath: "crush://skills/crush-config/SKILL.md",
+		}, nil, false)
+		require.NoError(t, err)
+		require.NotEmpty(t, resp.Content)
+		require.Contains(t, resp.Content, "Crush Configuration")
+	})
+
+	t.Run("not found", func(t *testing.T) {
+		t.Parallel()
+
+		resp, err := readBuiltinFile(ViewParams{
+			FilePath: "crush://skills/nonexistent/SKILL.md",
+		}, nil, false)
+		require.NoError(t, err)
+		require.True(t, resp.IsError)
+	})
+
+	t.Run("sub-agent view emits skill metadata", func(t *testing.T) {
+		t.Parallel()
+
+		// Sub-agents have no load_skill tool, so for them a SKILL.md
+		// view IS still the load - the chat decoration is correct.
+		// Top-level agents go through the load_skill tool instead
+		// and must NOT see this metadata (covered by the sibling
+		// subtest below).
+		resp, err := readBuiltinFile(ViewParams{
+			FilePath: "crush://skills/crush-config/SKILL.md",
+		}, nil, true)
+		require.NoError(t, err)
+
+		var meta ViewResponseMetadata
+		require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+		require.Equal(t, ViewResourceSkill, meta.ResourceType)
+		require.Equal(t, "crush-config", meta.ResourceName)
+		require.NotEmpty(t, meta.ResourceDescription)
+	})
+
+	t.Run("top-level view of skill does not emit skill metadata", func(t *testing.T) {
+		t.Parallel()
+
+		resp, err := readBuiltinFile(ViewParams{
+			FilePath: "crush://skills/crush-config/SKILL.md",
+		}, nil, false)
+		require.NoError(t, err)
+
+		var meta ViewResponseMetadata
+		require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+		require.Equal(t, ViewResourceUnset, meta.ResourceType)
+	})
+
+	t.Run("respects offset", func(t *testing.T) {
+		t.Parallel()
+
+		resp, err := readBuiltinFile(ViewParams{
+			FilePath: "crush://skills/crush-config/SKILL.md",
+			Offset:   5,
+		}, nil, false)
+		require.NoError(t, err)
+		require.NotContains(t, resp.Content, "     1|")
+	})
 }
 
 func TestViewTool_AllowsFilesUpToNewMaxSize(t *testing.T) {
@@ -464,59 +533,6 @@ func runViewTool(t *testing.T, tool fantasy.AgentTool, ctx context.Context, para
 	resp, err := tool.Run(ctx, call)
 	require.NoError(t, err)
 	return resp
-}
-
-var _ filetracker.Service = mockFileTracker{}
-
-func TestReadBuiltinFile(t *testing.T) {
-	t.Parallel()
-
-	t.Run("reads crush-config skill", func(t *testing.T) {
-		t.Parallel()
-
-		resp, err := readBuiltinFile(ViewParams{
-			FilePath: "crush://skills/crush-config/SKILL.md",
-		}, nil)
-		require.NoError(t, err)
-		require.NotEmpty(t, resp.Content)
-		require.Contains(t, resp.Content, "Crush Configuration")
-	})
-
-	t.Run("not found", func(t *testing.T) {
-		t.Parallel()
-
-		resp, err := readBuiltinFile(ViewParams{
-			FilePath: "crush://skills/nonexistent/SKILL.md",
-		}, nil)
-		require.NoError(t, err)
-		require.True(t, resp.IsError)
-	})
-
-	t.Run("metadata has skill info", func(t *testing.T) {
-		t.Parallel()
-
-		resp, err := readBuiltinFile(ViewParams{
-			FilePath: "crush://skills/crush-config/SKILL.md",
-		}, nil)
-		require.NoError(t, err)
-
-		var meta ViewResponseMetadata
-		require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
-		require.Equal(t, ViewResourceSkill, meta.ResourceType)
-		require.Equal(t, "crush-config", meta.ResourceName)
-		require.NotEmpty(t, meta.ResourceDescription)
-	})
-
-	t.Run("respects offset", func(t *testing.T) {
-		t.Parallel()
-
-		resp, err := readBuiltinFile(ViewParams{
-			FilePath: "crush://skills/crush-config/SKILL.md",
-			Offset:   5,
-		}, nil)
-		require.NoError(t, err)
-		require.NotContains(t, resp.Content, "     1|")
-	})
 }
 
 func TestReadTextFileHidesSecretWindowHidesWithLineWhole(t *testing.T) {

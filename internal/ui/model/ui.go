@@ -3340,6 +3340,27 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			break
 		}
 		cmds = append(cmds, m.runMCPPrompt(msg.ClientID, msg.PromptID, msg.Args))
+	case dialog.ActionLoadSkill:
+		// Record the selection even when idle. The agent snapshots new
+		// instructions at the next step, after any outstanding tool results.
+		m.dialog.CloseDialog(dialog.SkillsID)
+		if m.session == nil || msg.Name == "" {
+			break
+		}
+		sessionID := m.session.ID
+		if slices.Contains(m.session.LoadedSkills, msg.Name) {
+			cmds = append(cmds, util.CmdHandler(util.NewInfoMsg(fmt.Sprintf("Skill %q already loaded.", msg.Name))))
+			break
+		}
+		updated := append([]string(nil), m.session.LoadedSkills...)
+		updated = append(updated, msg.Name)
+		name := msg.Name
+		cmds = append(cmds, func() tea.Msg {
+			if err := m.com.Workspace.SaveSessionLoadedSkills(context.Background(), sessionID, updated); err != nil {
+				return util.ReportError(err)()
+			}
+			return util.NewInfoMsg(fmt.Sprintf("Skill %q loaded.", name))
+		})
 	default:
 		cmds = append(cmds, util.CmdHandler(msg))
 	}
@@ -6711,6 +6732,10 @@ func (m *UI) openDialog(id string) tea.Cmd {
 		if cmd := m.openCommandsDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case dialog.SkillsID:
+		if cmd := m.openSkillsDialog(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case dialog.ReasoningID:
 		if cmd := m.openReasoningDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -6813,6 +6838,42 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 	m.dialog.OpenDialog(commands)
 
 	return commands.InitialCmd()
+}
+
+// openSkillsDialog opens the "Load Skill..." picker.  Refuses to
+// open without an active session because LoadedSkills is a
+// per-session column; nothing to write to otherwise.
+func (m *UI) openSkillsDialog() tea.Cmd {
+	if m.dialog.ContainsDialog(dialog.SkillsID) {
+		m.dialog.BringToFront(dialog.SkillsID)
+		return nil
+	}
+	if m.session == nil {
+		return util.ReportWarn("No active session to load a skill into.")
+	}
+	disabled := make(map[string]bool)
+	if cfg := m.com.Config(); cfg != nil {
+		for _, name := range cfg.Options.DisabledSkills {
+			disabled[name] = true
+		}
+	}
+	for name, off := range m.skillsDisabledOverrides {
+		if off {
+			disabled[name] = true
+		}
+	}
+	for name := range m.skillsEnabledOverrides {
+		delete(disabled, name)
+	}
+	states := slices.DeleteFunc(slices.Clone(m.skillStates), func(state *skills.SkillState) bool {
+		return disabled[state.Name]
+	})
+	skillsDialog, err := dialog.NewSkills(m.com, states, m.session.LoadedSkills)
+	if err != nil {
+		return util.ReportError(err)
+	}
+	m.dialog.OpenDialog(skillsDialog)
+	return nil
 }
 
 // openReasoningDialog opens the reasoning effort dialog.

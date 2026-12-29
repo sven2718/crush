@@ -67,6 +67,17 @@ func (w *AppWorkspace) RenameSession(ctx context.Context, sessionID, title strin
 	return w.app.Sessions.Rename(ctx, sessionID, title)
 }
 
+// SaveSessionLoadedSkills writes the per-session loaded-skill name
+// set without rewriting the rest of the session row.  Used by the
+// "Load Skill..." palette entry so a human can preload a skill into
+// the active session - the load_skill tool is the same write through
+// a different entrypoint.  The session.Service implementation
+// re-emits the fresh session over pubsub, so the sidebar's
+// "loaded" highlight updates the moment this returns.
+func (w *AppWorkspace) SaveSessionLoadedSkills(ctx context.Context, sessionID string, names []string) error {
+	return w.app.Sessions.SaveLoadedSkills(ctx, sessionID, names)
+}
+
 func (w *AppWorkspace) DeleteSession(ctx context.Context, sessionID string) error {
 	return w.app.DeleteSession(ctx, sessionID)
 }

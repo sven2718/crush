@@ -50,6 +50,7 @@ import (
 	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
+	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/x/ansi"
@@ -247,6 +248,7 @@ type sessionAgent struct {
 	// mcp is the app's MCP manager: the servers whose states, instructions
 	// and channel tools this agent sees. Never nil.
 	mcp                  *mcp.Manager
+	effectiveSkills      func(context.Context) []*skills.Skill
 	disableAutoSummarize bool
 	// autoSummarizeThreshold is the percent of the context window that may
 	// fill before auto-summarizing. 0 uses the built-in thresholds.
@@ -343,7 +345,8 @@ type SessionAgentOptions struct {
 	Permissions            permission.Service
 	Cfg                    *config.ConfigStore
 	// MCP is the app's MCP manager; required.
-	MCP *mcp.Manager
+	MCP             *mcp.Manager
+	EffectiveSkills func(context.Context) []*skills.Skill
 	// Prompts is every prompt's text, read once at startup. Nil uses the
 	// built-ins.
 	Prompts     map[string]string
@@ -379,6 +382,7 @@ func NewSessionAgent(
 		messages:               opts.Messages,
 		cfg:                    opts.Cfg,
 		mcp:                    opts.MCP,
+		effectiveSkills:        opts.EffectiveSkills,
 		prompts:                opts.Prompts,
 		disableAutoSummarize:   opts.DisableAutoSummarize,
 		autoSummarizeThreshold: opts.AutoSummarizeThreshold,
@@ -944,6 +948,23 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		serverInstructions[name] = server.Client.InitializeResult().Instructions
 	}
 	systemPrompt += mcpInstructions(serverInstructions)
+	sessionLock := sync.Mutex{}
+	a.discardPendingPreview(ctx, call.SessionID)
+	currentSession, err := a.sessions.Get(ctx, call.SessionID)
+	if err != nil {
+		return turnOutcome{err: fmt.Errorf("failed to get session: %w", err)}
+	}
+
+	// Freeze the opening prompt across model and MCP changes. Skills join
+	// the history at activation, never by rewriting this prefix.
+	if currentSession.SystemPrompt != "" {
+		systemPrompt = currentSession.SystemPrompt
+	} else {
+		currentSession.SystemPrompt = systemPrompt
+		if _, err := a.sessions.Save(ctx, currentSession); err != nil {
+			return turnOutcome{err: fmt.Errorf("failed to freeze session system prompt: %w", err)}
+		}
+	}
 
 	resultLimit := toolResultLimit(int64(largeModel.CatwalkCfg.ContextWindow))
 	agentTools = markLastToolForCache(capToolResults(agentTools, spillDir, resultLimit), a.getCacheControlOptions())
@@ -996,6 +1017,12 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 
 	var stepMessages []fantasy.Message
 	var foldedPromptInsertions []foldedPromptInsertion
+	deliveredSkills := make(map[string]bool)
+	for _, m := range msgs {
+		if m.Role == message.System && strings.HasPrefix(m.Content().Context, "<loaded_skills>") {
+			deliveredSkills[m.Content().Text] = true
+		}
+	}
 	var shouldSummarize bool
 	// stepsSeen counts this stream's completed steps against MaxSteps.
 	var stepsSeen int
@@ -1083,6 +1110,15 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 				foldedMessages = append(foldedMessages, userMessage.ToAIMessage()...)
 			}
 
+			// Picker activations have no tool result for Fantasy to replay.
+			// Anchor them alongside queued prompts for the rest of this turn.
+			if a.effectiveSkills != nil {
+				pending, skillErr := a.pendingSkillMessages(callContext, call.SessionID, options.Messages, deliveredSkills)
+				if skillErr != nil {
+					return callContext, prepared, skillErr
+				}
+				foldedMessages = append(foldedMessages, pending...)
+			}
 			if len(foldedMessages) > 0 {
 				foldedPromptInsertions = append(foldedPromptInsertions, foldedPromptInsertion{
 					index:    len(options.Messages),
@@ -1103,6 +1139,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 				slog.Info("Evicted old images to fit request payload budget", "session_id", call.SessionID, "evicted", evictedImages, "budget_bytes", MaxImagePayloadBytes)
 			}
 			prepared.Messages = a.workaroundProviderMediaLimitations(prepared.Messages, largeModel)
+			prepared.Messages = injectMidConversationSkills(prepared.Messages)
 
 			lastSystemRoleInx := 0
 			systemMessageUpdated := false

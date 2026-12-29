@@ -327,6 +327,20 @@ func (w *ClientWorkspace) RenameSession(ctx context.Context, sessionID, title st
 	return protoToSession(*saved), nil
 }
 
+func (w *ClientWorkspace) SaveSessionLoadedSkills(ctx context.Context, sessionID string, names []string) error {
+	sess, err := w.client.GetSession(ctx, w.workspaceID(), sessionID)
+	if err != nil {
+		return err
+	}
+	sess.LoadedSkills = append([]string(nil), names...)
+	saved, err := w.client.SaveSession(ctx, w.workspaceID(), *sess)
+	if err != nil {
+		return err
+	}
+	_, err = w.GetSession(ctx, saved.ID)
+	return err
+}
+
 func (w *ClientWorkspace) DeleteSession(ctx context.Context, sessionID string) error {
 	return w.client.DeleteSession(ctx, w.workspaceID(), sessionID)
 }
@@ -2139,6 +2153,11 @@ func protoToSession(s proto.Session) session.Session {
 		EstimatedUsage:   s.EstimatedUsage,
 		Cost:             s.Cost,
 		Todos:            protoToTodos(s.Todos),
+		SelectedModels:   s.SelectedModels,
+		ModelUsage:       protoToModelUsage(s.ModelUsage),
+		LoadedSkills:     s.LoadedSkills,
+		GitStatus:        s.GitStatus,
+		SystemPrompt:     s.SystemPrompt,
 		Channel:          s.Channel,
 		CreatedAt:        s.CreatedAt,
 		UpdatedAt:        s.UpdatedAt,

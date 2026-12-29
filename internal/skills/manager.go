@@ -101,8 +101,8 @@ func (m *Manager) AllSkills() []*Skill {
 	return m.allSkills
 }
 
-// ActiveSkills returns the post-filter list of active skills (after
-// removing disabled entries); a nil manager has none.
+// ActiveSkills returns the skills visible to the model after disabled
+// entries are removed; a nil manager has none.
 func (m *Manager) ActiveSkills() []*Skill {
 	if m == nil {
 		return nil

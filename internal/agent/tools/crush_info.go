@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
 )
 
@@ -26,13 +27,15 @@ type CrushInfoParams struct {
 	Logs   int  `json:"logs,omitempty" description:"Also return this many recent log entries (max 100), to diagnose provider, tool, LSP, or MCP errors"`
 }
 
-// CrushInfoSources is where crush_info reads the state it reports.
+// NewCrushInfoTool builds the crush_info tool. Sessions backs loaded-skill
+// state from the active session row; the remaining sources expose runtime
+// state and the optional models/logs additions.
 type CrushInfoSources struct {
 	// MCP backs the MCP server states; nil reports none.
-	MCP          *mcp.Manager
-	LSP          *lsp.Manager
-	Skills       *skills.Manager
-	SkillTracker *skills.Tracker
+	MCP     *mcp.Manager
+	LSP     *lsp.Manager
+	Skills  *skills.Manager
+	Session session.Service
 	// LogFile backs the logs parameter.
 	LogFile string
 	// ModelCatalog backs the models parameter; nil when subagents are off.
@@ -48,7 +51,15 @@ func NewCrushInfoTool(cfg *config.ConfigStore, src CrushInfoSources) fantasy.Age
 			if src.MCP != nil {
 				mcpStates = src.MCP.GetStates()
 			}
-			info := buildCrushInfo(ctx, cfg, mcpStates, src.LSP, src.Skills.AllSkills(), src.Skills.ActiveSkills(), src.SkillTracker)
+			// Loaded-skill state lives on the session row. Empty sessionID /
+			// fetch error / no loads all degrade to an empty set.
+			var loadedSkills []string
+			if sessionID := GetSessionFromContext(ctx); sessionID != "" && src.Session != nil {
+				if sess, err := src.Session.Get(ctx, sessionID); err == nil {
+					loadedSkills = sess.LoadedSkills
+				}
+			}
+			info := buildCrushInfo(ctx, cfg, mcpStates, src.LSP, src.Skills.AllSkills(), src.Skills.ActiveSkills(), loadedSkills)
 			if params.Models {
 				catalog := "subagents are not available in this session"
 				if src.ModelCatalog != nil {
@@ -64,7 +75,7 @@ func NewCrushInfoTool(cfg *config.ConfigStore, src CrushInfoSources) fantasy.Age
 	)
 }
 
-func buildCrushInfo(ctx context.Context, cfg *config.ConfigStore, mcpStates map[string]mcp.ClientInfo, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker) string {
+func buildCrushInfo(ctx context.Context, cfg *config.ConfigStore, mcpStates map[string]mcp.ClientInfo, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, loadedSkills []string) string {
 	var b strings.Builder
 
 	writeConfigFiles(&b, cfg)
@@ -73,7 +84,7 @@ func buildCrushInfo(ctx context.Context, cfg *config.ConfigStore, mcpStates map[
 	writeProviders(&b, cfg)
 	writeLSP(&b, lspManager, cfg)
 	writeMCP(&b, mcpStates, cfg)
-	writeSkills(&b, allSkills, activeSkills, skillTracker, cfg)
+	writeSkills(&b, allSkills, activeSkills, loadedSkills, cfg)
 	writeHooks(&b, cfg)
 	writePermissions(&b, cfg)
 	writeDisabledTools(&b, cfg)
@@ -326,7 +337,7 @@ func writeMCP(b *strings.Builder, states map[string]mcp.ClientInfo, cfg *config.
 	}
 }
 
-func writeSkills(b *strings.Builder, allSkills []*skills.Skill, activeSkills []*skills.Skill, tracker *skills.Tracker, cfg *config.ConfigStore) {
+func writeSkills(b *strings.Builder, allSkills []*skills.Skill, activeSkills []*skills.Skill, loadedSkills []string, cfg *config.ConfigStore) {
 	var disabled []string
 	if cfg.Config().Options != nil {
 		disabled = cfg.Config().Options.DisabledSkills
@@ -345,6 +356,11 @@ func writeSkills(b *strings.Builder, allSkills []*skills.Skill, activeSkills []*
 		}
 	}
 
+	loadedSet := make(map[string]bool, len(loadedSkills))
+	for _, n := range loadedSkills {
+		loadedSet[n] = true
+	}
+
 	type entry struct {
 		name   string
 		origin string
@@ -352,12 +368,13 @@ func writeSkills(b *strings.Builder, allSkills []*skills.Skill, activeSkills []*
 	}
 	var entries []entry
 
-	// Active skills: loaded or unloaded.
+	// Available skills: loaded if the session has called load_skill on them
+	// this session, otherwise just "available".
 	activeNames := make(map[string]bool, len(activeSkills))
 	for _, s := range activeSkills {
 		activeNames[s.Name] = true
-		state := "unloaded"
-		if tracker.IsLoaded(s.Name) {
+		state := "available"
+		if loadedSet[s.Name] {
 			state = "loaded"
 		}
 		origin := originMap[s.Name]
@@ -379,7 +396,7 @@ func writeSkills(b *strings.Builder, allSkills []*skills.Skill, activeSkills []*
 
 	slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.name, b.name) })
 	b.WriteString("[skills]\n")
-	fmt.Fprintf(b, "loaded_this_session = %d/%d\n", tracker.LoadedCount(), len(activeSkills))
+	fmt.Fprintf(b, "loaded_this_session = %d/%d\n", len(loadedSet), len(activeSkills))
 	for _, e := range entries {
 		fmt.Fprintf(b, "%s = %s, %s\n", e.name, e.origin, e.state)
 	}
@@ -553,7 +570,7 @@ func writeHooks(b *strings.Builder, cfg *config.ConfigStore) {
 			entries = append(entries, entry{
 				event:   event,
 				matcher: h.Matcher,
-				command: h.Command,
+				command: h.DisplayName(),
 				timeout: h.Timeout,
 			})
 		}

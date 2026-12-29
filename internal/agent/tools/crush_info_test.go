@@ -541,7 +541,7 @@ func TestCrushInfo_Skills_NoSkills(t *testing.T) {
 	require.NotContains(t, output, "[skills]")
 }
 
-func TestCrushInfo_Skills_MixedLoadedUnloaded(t *testing.T) {
+func TestCrushInfo_Skills_MixedLoadedAvailable(t *testing.T) {
 	t.Parallel()
 
 	allSkills := []*skills.Skill{
@@ -551,18 +551,16 @@ func TestCrushInfo_Skills_MixedLoadedUnloaded(t *testing.T) {
 	}
 	activeSkills := allSkills
 
-	tracker := skills.NewTracker(activeSkills)
-	tracker.MarkLoaded("bash")
-	tracker.MarkLoaded("crush-config")
+	loadedSkills := []string{"bash", "crush-config"}
 
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, allSkills, activeSkills, tracker)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, allSkills, activeSkills, loadedSkills)
 	require.Contains(t, output, "[skills]")
 	require.Contains(t, output, "bash = user, loaded")
 	require.Contains(t, output, "crush-config = builtin, loaded")
-	require.Contains(t, output, "go-doc = user, unloaded")
+	require.Contains(t, output, "go-doc = user, available")
 }
 
 func TestCrushInfo_Skills_DisabledSkills(t *testing.T) {
@@ -578,16 +576,14 @@ func TestCrushInfo_Skills_DisabledSkills(t *testing.T) {
 		{Name: "crush-config", Builtin: true},
 	}
 
-	tracker := skills.NewTracker(activeSkills)
-
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options:   &config.Options{DisabledSkills: []string{"image-convert"}},
 	})
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, allSkills, activeSkills, tracker)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, allSkills, activeSkills, nil)
 	require.Contains(t, output, "[skills]")
-	require.Contains(t, output, "bash = user, unloaded")
-	require.Contains(t, output, "crush-config = builtin, unloaded")
+	require.Contains(t, output, "bash = user, available")
+	require.Contains(t, output, "crush-config = builtin, available")
 	require.Contains(t, output, "image-convert = user, disabled")
 }
 
@@ -606,14 +602,12 @@ func TestCrushInfo_Skills_RepoEnabledNotListedDisabled(t *testing.T) {
 		{Name: "toggle-me", Builtin: false},
 	}
 
-	tracker := skills.NewTracker(activeSkills)
-
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options:   &config.Options{DisabledSkills: []string{"toggle-me"}},
 	})
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, allSkills, activeSkills, tracker)
-	require.Contains(t, output, "toggle-me = user, unloaded")
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, allSkills, activeSkills, nil)
+	require.Contains(t, output, "toggle-me = user, available")
 	require.NotContains(t, output, "disabled")
 }
 
@@ -626,12 +620,11 @@ func TestCrushInfo_Skills_Ordering(t *testing.T) {
 		{Name: "m-skill", Builtin: false},
 	}
 	activeSkills := allSkills
-	tracker := skills.NewTracker(activeSkills)
 
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, allSkills, activeSkills, tracker)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, allSkills, activeSkills, nil)
 
 	aIdx := strings.Index(output, "a-skill")
 	mIdx := strings.Index(output, "m-skill")
@@ -648,14 +641,13 @@ func TestCrushInfo_Skills_BuiltinOrigin(t *testing.T) {
 		{Name: "my-skill", Builtin: false},
 	}
 	activeSkills := allSkills
-	tracker := skills.NewTracker(activeSkills)
 
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, allSkills, activeSkills, tracker)
-	require.Contains(t, output, "crush-config = builtin, unloaded")
-	require.Contains(t, output, "my-skill = user, unloaded")
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, allSkills, activeSkills, nil)
+	require.Contains(t, output, "crush-config = builtin, available")
+	require.Contains(t, output, "my-skill = user, available")
 }
 
 func TestCrushInfo_Hooks(t *testing.T) {

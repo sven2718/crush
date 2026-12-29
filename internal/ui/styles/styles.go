@@ -312,6 +312,7 @@ type Styles struct {
 	Resource struct {
 		Heading         lipgloss.Style // Section header ("LSPs", "MCPs", "Skills")
 		Name            lipgloss.Style // Resource name (e.g. "gopls")
+		NameLoaded      lipgloss.Style // Brighter name for "loaded this session" rows (skills sidebar)
 		StatusText      lipgloss.Style // Row status description (e.g. "starting...")
 		OfflineIcon     lipgloss.Style // Offline/unstarted/stopped status icon
 		WorkingIcon     lipgloss.Style // In-progress icon style with no preset glyph

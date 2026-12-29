@@ -19,6 +19,8 @@ const (
 	defaultDialogHeight = 20
 	// titleContentHeight is the height of the title content line.
 	titleContentHeight = 1
+	// inputContentHeight is the height of the input content line.
+	inputContentHeight = 1
 )
 
 // dialogHelp orders short help as main action, esc, then the rest, so a narrow help line drops optional hints first.

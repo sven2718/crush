@@ -263,8 +263,6 @@ type coordinator struct {
 	settleMu sync.Mutex
 
 	// Skills discovery results (session-start snapshot).
-	// skillsMgr holds the discovered skills and the physical skills roots
-	// pinned when the workspace loaded.
 	skillsMgr    *skills.Manager
 	skillTracker *skills.Tracker
 
@@ -499,7 +497,7 @@ func (c *coordinator) upgradeIfIdle() {
 			continue
 		}
 		c.prompts[name] = p
-		delete(c.skillKeys, name)
+		delete(c.promptCache, name)
 	}
 }
 
@@ -632,9 +630,9 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 		})
 	}
 	accept.awaitTurn(ctx)
-	beforeLoaded := c.skillTracker.LoadedNames()
+	beforeLoaded := c.loadedSkillsForSession(ctx, sessionID)
 	result, originalErr := run()
-	logTurnSkillUsage(sessionID, prompt, c.skillsMgr.ActiveSkills(), c.skillTracker, beforeLoaded)
+	logTurnSkillUsage(sessionID, prompt, c.skillsMgr.ActiveSkills(), beforeLoaded, c.loadedSkillsForSession(ctx, sessionID))
 
 	c.askToSignInAgain(originalErr, model)
 	return result, originalErr
@@ -1141,6 +1139,15 @@ func (c *coordinator) skillOverrideOptions() []prompt.Option {
 	}
 }
 
+// effectiveSkills applies live config and repository toggles to the
+// discovered skill set. Repository enablement restores config-disabled
+// skills; repository disablement always wins.
+func (c *coordinator) effectiveSkills(ctx context.Context) []*skills.Skill {
+	disabled, _ := c.sessions.SkillsDisabled(ctx)
+	enabled, _ := c.sessions.SkillsEnabled(ctx)
+	return skills.Filter(c.skillsMgr.AllSkills(), skills.EffectiveDisabled(c.cfg.Config().Options.DisabledSkills, disabled, enabled))
+}
+
 // mainPrompt returns a main agent's system prompt template, which names the
 // tools the agent has.
 func (c *coordinator) mainPrompt(agentCfg config.Agent) (*prompt.Prompt, error) {
@@ -1188,7 +1195,7 @@ func (c *coordinator) promptForTurn(ctx context.Context, name, sessionID string,
 	if r, ok := c.promptCache[name]; ok && r.sessionID == sessionID && r.provider == provider && r.model == id && r.toggles == toggles {
 		return r.text, nil
 	}
-	text, err := p.BuildForTools(ctx, provider, id, c.cfg, c.omittedTools(model), append([]string{sess.GitStatus}, sess.LoadedSkills...)...)
+	text, err := p.BuildForTools(ctx, provider, id, c.cfg, c.omittedTools(model), sess.GitStatus)
 	if err != nil {
 		return "", err
 	}
@@ -1248,6 +1255,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		Messages:               c.messages,
 		Permissions:            c.permissions,
 		Cfg:                    c.cfg,
+		EffectiveSkills:        c.effectiveSkills,
 		MCP:                    c.mcp,
 		Prompts:                c.promptTexts,
 		Tools:                  nil,
@@ -1393,11 +1401,11 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	logFile := filepath.Join(c.cfg.Config().Options.DataDirectory, "logs", "crush.log")
 
 	crushInfoSources := tools.CrushInfoSources{
-		MCP:          c.mcp,
-		LSP:          c.lspManager,
-		Skills:       c.skillsMgr,
-		SkillTracker: c.skillTracker,
-		LogFile:      logFile,
+		MCP:     c.mcp,
+		LSP:     c.lspManager,
+		Skills:  c.skillsMgr,
+		Session: c.sessions,
+		LogFile: logFile,
 	}
 	if slices.Contains(allowed, AgentDispatchToolName) {
 		crushInfoSources.ModelCatalog = func() string { return dispatchModelCatalog(c.cfg.Config()) }
@@ -1416,6 +1424,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		tools.NewEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 		tools.NewFindReplaceTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 		tools.NewJsonTool(c.permissions, c.cfg.WorkingDir()),
+		tools.NewLoadSkillTool(c.sessions, c.skillsMgr.ActiveSkills(), c.effectiveSkills),
 		tools.NewLsTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Tools.Ls),
 		tools.NewMktempTool(c.filetracker),
 		tools.NewSourcegraphTool(nil),
@@ -2657,10 +2666,38 @@ func discoverSkills(cfg *config.ConfigStore) *skills.Manager {
 	return mgr
 }
 
+// loadedSkillsForSession returns the LoadedSkills slice on the active
+// session row, or nil if the session is empty/missing/unreadable.
+// All three failure modes degrade silently to nil (with a warn log
+// for the actual-error case): loaded-skill state is purely additive,
+// so rendering an empty <loaded_skills> block in the rare degraded
+// case is preferable to failing the surrounding operation (system
+// prompt rebuild, turn diagnostic, crush_info dump).
+//
+// DOC_REFERENCE skill_tracker_removal
+// This is the canonical "what skills are loaded right now?" reader
+// for this fork.  Upstream's *skills.Tracker is dead code here -
+// see the epitaph comment at NewCoordinator.
+// END_DOC_REFERENCE
+func (c *coordinator) loadedSkillsForSession(ctx context.Context, sessionID string) []string {
+	if sessionID == "" {
+		return nil
+	}
+	sess, err := c.sessions.Get(ctx, sessionID)
+	if err != nil {
+		slog.Warn("loadedSkillsForSession: session fetch failed; treating as empty",
+			"session_id", sessionID, "error", err)
+		return nil
+	}
+	return sess.LoadedSkills
+}
+
 // logTurnSkillUsage emits a per-turn diagnostic line showing which skills
-// (if any) were loaded during this turn and which looked relevant based on
-// a cheap keyword match against the user prompt. The goal is to surface
-// "should-have-loaded but didn't" situations for later analysis.
+// the model loaded during this turn.  The semantics here are "what
+// changed in `session.LoadedSkills` over the turn" - i.e. how many
+// `load_skill` tool calls landed.  Upstream's tracker-based version
+// counted SKILL.md views as a load; this fork demoted views to
+// passive reads and only counts explicit load_skill calls.
 //
 // Logged at Info level under component=skills; heavy fields are elided when
 // there is nothing interesting to report.
@@ -2668,14 +2705,12 @@ func logTurnSkillUsage(
 	sessionID string,
 	prompt string,
 	activeSkills []*skills.Skill,
-	tracker *skills.Tracker,
 	before []string,
+	after []string,
 ) {
-	if tracker == nil || len(activeSkills) == 0 {
+	if len(activeSkills) == 0 {
 		return
 	}
-
-	after := tracker.LoadedNames()
 
 	beforeSet := make(map[string]bool, len(before))
 	for _, n := range before {
@@ -2693,7 +2728,7 @@ func logTurnSkillUsage(
 		"component", "skills",
 		"session_id", sessionID,
 		"prompt_len", len(prompt),
-		"active_total", len(activeSkills),
+		"available_total", len(activeSkills),
 		"loaded_total", len(after),
 		"loaded_this_turn", loadedThisTurn,
 	)
@@ -2724,9 +2759,9 @@ func logDiscoveryStats(
 		}
 	}
 
-	activeNames := make([]string, 0, len(activeSkills))
+	availableNames := make([]string, 0, len(activeSkills))
 	for _, s := range activeSkills {
-		activeNames = append(activeNames, s.Name)
+		availableNames = append(availableNames, s.Name)
 	}
 
 	xml := skills.ToPromptXML(activeSkills)
@@ -2740,10 +2775,10 @@ func logDiscoveryStats(
 		"user_errors", userErr,
 		"user_paths", len(userPaths),
 		"deduped_total", len(allSkills),
-		"active", len(activeSkills),
+		"available", len(activeSkills),
 		"disabled", len(disabled),
 		"prompt_bytes", len(xml),
 		"prompt_tok_est", skills.ApproxTokenCount(xml),
-		"active_names", activeNames,
+		"available_names", availableNames,
 	)
 }

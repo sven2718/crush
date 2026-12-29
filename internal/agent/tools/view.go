@@ -165,16 +165,31 @@ func NewViewTool(
 				return fantasy.NewTextErrorResponse("file_path is required"), nil
 			}
 
-			// Handle builtin skill files (crush: prefix).
+			// `isSubAgent` controls whether SKILL.md views emit the
+			// "Loaded Skill" chat decoration.  For the main coder agent,
+			// viewing a SKILL.md no longer counts as loading it - that's
+			// the dedicated load_skill tool's job - so dressing a view
+			// result up as a load would lie to the user reading the
+			// scroll.  Sub-agents have no load_skill tool in their
+			// AllowedTools, so for them a view still IS the only way to
+			// bring a SKILL.md body into their session; the decoration
+			// stays correct.  Detection is by session-ID format - see
+			// session.CreateAgentToolSessionID for the canonical shape.
+			sessionID := GetSessionFromContext(ctx)
+			isSubAgent := isSubAgentSessionID(sessionID)
+
+			// Handle skill URIs first. We prefer a matching user skill on disk so
+			// `crush://skills/<name>/SKILL.md` still resolves to the effective
+			// skill after a user override; otherwise we fall back to the embedded
+			// builtin copy.
 			if strings.HasPrefix(params.FilePath, skills.BuiltinPrefix) {
-				resp, err := readBuiltinFile(params, skillTracker)
+				resp, err := readSkillURI(params, skillTracker, skillsRoots, isSubAgent)
 				return resp, err
 			}
 
 			// Handle relative paths
 			filePath := filepathext.SmartJoin(workingDir, params.FilePath)
 
-			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
 				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for accessing files outside working directory")
 			}
@@ -416,12 +431,14 @@ func NewViewTool(
 			filetracker.RecordRead(ctx, sessionID, filePath)
 
 			meta := ViewResponseMetadata{FilePath: filePath}
-			if isSkillFile {
+			if isSkillFile && isSubAgent {
 				if skill, err := skills.Parse(realPath); err == nil {
 					meta.ResourceType = ViewResourceSkill
 					meta.ResourceName = skill.Name
 					meta.ResourceDescription = skill.Description
-					skillTracker.MarkLoaded(skill.Name)
+					if skillTracker != nil {
+						skillTracker.MarkLoaded(skill.Name)
+					}
 				}
 			}
 
@@ -647,6 +664,13 @@ func getImageMimeType(filePath string) (bool, string) {
 	}
 }
 
+// isSubAgentSessionID reports whether sessionID was minted for a nested
+// sub-agent session. Keep this aligned with session.ParseAgentToolSessionID.
+func isSubAgentSessionID(sessionID string) bool {
+	parts := strings.Split(sessionID, "$$")
+	return len(parts) == 2 && parts[0] != "" && parts[1] != ""
+}
+
 // isInSkillsPath reports whether the physical filePath is inside one of the physical skillsRoots pinned at load.
 func isInSkillsPath(filePath string, skillsRoots []string) bool {
 	for _, root := range skillsRoots {
@@ -657,8 +681,80 @@ func isInSkillsPath(filePath string, skillsRoots []string) bool {
 	return false
 }
 
+// readSkillURI resolves a crush://skills/... URI to the effective skill file.
+// A user skill with the same name wins over the embedded builtin so the View
+// tool matches the skill precedence described in the prompt.  `isSubAgent`
+// gates the "Loaded Skill" chat decoration - see the top of the View tool
+// callback for the rationale.
+func readSkillURI(params ViewParams, skillTracker *skills.Tracker, skillsPaths []string, isSubAgent bool) (fantasy.ToolResponse, error) {
+	if overridePath, ok := resolveUserSkillURI(params.FilePath, skillsPaths); ok {
+		return readDiskSkillFile(params, overridePath, skillTracker, isSubAgent)
+	}
+	return readBuiltinFile(params, skillTracker, isSubAgent)
+}
+
+// resolveUserSkillURI maps a crush://skills/<name>/SKILL.md URI back to the
+// winning user skill on disk, if one exists. We discover skills instead of
+// guessing a directory layout so project-specific skills paths keep working.
+func resolveUserSkillURI(skillURI string, skillsPaths []string) (string, bool) {
+	skillName := filepath.Base(filepath.Dir(strings.TrimPrefix(skillURI, skills.BuiltinPrefix)))
+	if skillName == "." || skillName == "" {
+		return "", false
+	}
+
+	userSkills := skills.Deduplicate(skills.Discover(skillsPaths))
+	for _, skill := range userSkills {
+		if skill.Name == skillName {
+			return skill.SkillFilePath, true
+		}
+	}
+	return "", false
+}
+
+// readDiskSkillFile renders a skill from disk using the same unbounded read
+// behavior as embedded skills.  See readSkillURI for `isSubAgent` semantics.
+func readDiskSkillFile(params ViewParams, filePath string, skillTracker *skills.Tracker, isSubAgent bool) (fantasy.ToolResponse, error) {
+	// Skill files render in full (no content-size cap, matching the
+	// embedded-skill behavior); pass 0 to disable readTextFile's cap.
+	content, hasMore, err := readTextFile(context.Background(), filePath, filePath, params.Offset, normalizedSkillLimit(params.Limit), 0)
+	if err != nil {
+		return fantasy.ToolResponse{}, fmt.Errorf("error reading skill file: %w", err)
+	}
+	if !utf8.ValidString(content) {
+		return fantasy.NewTextErrorResponse("File content is not valid UTF-8"), nil
+	}
+
+	output := "<file>\n"
+	output += addLineNumbers(content, params.Offset+1)
+	if hasMore {
+		output += fmt.Sprintf("\n\n(File has more lines. Use 'offset' parameter to read beyond line %d)",
+			params.Offset+len(strings.Split(content, "\n")))
+	}
+	output += "\n</file>\n"
+
+	meta := ViewResponseMetadata{
+		FilePath: filePath,
+	}
+	if isSubAgent {
+		if skill, err := skills.Parse(filePath); err == nil {
+			meta.ResourceType = ViewResourceSkill
+			meta.ResourceName = skill.Name
+			meta.ResourceDescription = skill.Description
+			if skillTracker != nil {
+				skillTracker.MarkLoaded(skill.Name)
+			}
+		}
+	}
+
+	return fantasy.WithResponseMetadata(
+		fantasy.NewTextResponse(output),
+		meta,
+	), nil
+}
+
 // readBuiltinFile reads a file from the embedded builtin skills filesystem.
-func readBuiltinFile(params ViewParams, skillTracker *skills.Tracker) (fantasy.ToolResponse, error) {
+// See readSkillURI for `isSubAgent` semantics.
+func readBuiltinFile(params ViewParams, skillTracker *skills.Tracker, isSubAgent bool) (fantasy.ToolResponse, error) {
 	embeddedPath := "builtin/" + strings.TrimPrefix(params.FilePath, skills.BuiltinPrefix)
 	builtinFS := skills.BuiltinFS()
 
@@ -672,10 +768,7 @@ func readBuiltinFile(params ViewParams, skillTracker *skills.Tracker) (fantasy.T
 		return fantasy.NewTextErrorResponse("File content is not valid UTF-8"), nil
 	}
 
-	limit := params.Limit
-	if limit <= 0 {
-		limit = 1000000 // Effectively no limit for skill files.
-	}
+	limit := normalizedSkillLimit(params.Limit)
 
 	lines := strings.Split(content, "\n")
 	offset := min(params.Offset, len(lines))
@@ -689,15 +782,26 @@ func readBuiltinFile(params ViewParams, skillTracker *skills.Tracker) (fantasy.T
 	output := viewOutput(strings.Join(lines, "\n"), offset+1, hasMore)
 
 	meta := ViewResponseMetadata{FilePath: params.FilePath}
-	if skill, err := skills.ParseContent(data); err == nil {
-		meta.ResourceType = ViewResourceSkill
-		meta.ResourceName = skill.Name
-		meta.ResourceDescription = skill.Description
-		skillTracker.MarkLoaded(skill.Name)
+	if isSubAgent {
+		if skill, err := skills.ParseContent(data); err == nil {
+			meta.ResourceType = ViewResourceSkill
+			meta.ResourceName = skill.Name
+			meta.ResourceDescription = skill.Description
+			if skillTracker != nil {
+				skillTracker.MarkLoaded(skill.Name)
+			}
+		}
 	}
 
 	return fantasy.WithResponseMetadata(
 		fantasy.NewTextResponse(output),
 		meta,
 	), nil
+}
+
+func normalizedSkillLimit(limit int) int {
+	if limit <= 0 {
+		return 1000000 // Effectively no limit for skill files.
+	}
+	return limit
 }

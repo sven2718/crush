@@ -1039,6 +1039,11 @@ func quickStyle(o quickStyleOpts) Styles {
 	// ResourceGroup (LSP/MCP/skills sidebar lists).
 	s.Resource.Heading = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Resource.Name = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	// NameLoaded brightens skills the agent has already consulted
+	// this session.  Reusing the success-toned palette keeps the
+	// "loaded" mark aligned with how OnlineIcon already reads
+	// (active/ready); the difference is just intensity, not hue.
+	s.Resource.NameLoaded = lipgloss.NewStyle().Foreground(o.success).Bold(true)
 	s.Resource.StatusText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Resource.OfflineIcon = lipgloss.NewStyle().Foreground(o.bgMostVisible).SetString("●")
 	s.Resource.BusyIcon = s.Resource.OfflineIcon.Foreground(o.busy)

@@ -103,6 +103,26 @@ func (m *UI) buildSkillStatusItems() []skillStatusItem {
 		}
 	}
 
+	// Loaded set: the active session's LoadedSkills slice, populated
+	// by the load_skill tool and persisted to the sessions table.
+	// Empty when no session is active or when the session hasn't
+	// loaded any skills yet.  We re-read from the live session
+	// struct on every render, so the sidebar lights up the moment
+	// SaveLoadedSkills emits an UpdatedEvent and the parent's
+	// session pubsub-handler swaps in the new struct.
+	loadedSet := make(map[string]struct{})
+	if m.session != nil {
+		for _, n := range m.session.LoadedSkills {
+			loadedSet[n] = struct{}{}
+		}
+	}
+	nameStyle := func(name string) lipgloss.Style {
+		if _, ok := loadedSet[name]; ok {
+			return t.Resource.NameLoaded
+		}
+		return t.Resource.Name
+	}
+
 	states := slices.Clone(m.skillStates)
 	slices.SortStableFunc(states, func(a, b *skills.SkillState) int {
 		return strings.Compare(a.Path, b.Path)
@@ -126,7 +146,7 @@ func (m *UI) buildSkillStatusItems() []skillStatusItem {
 		items = append(items, skillStatusItem{
 			icon:  icon,
 			name:  name,
-			title: t.Resource.Name.Render(name),
+			title: nameStyle(name).Render(name),
 		})
 	}
 
@@ -144,7 +164,7 @@ func (m *UI) buildSkillStatusItems() []skillStatusItem {
 		items = append(items, skillStatusItem{
 			icon:  t.Resource.OnlineIcon.String(),
 			name:  skill.Name,
-			title: t.Resource.Name.Render(skill.Name),
+			title: nameStyle(skill.Name).Render(skill.Name),
 		})
 	}
 

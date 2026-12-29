@@ -211,6 +211,16 @@ type (
 	ActionEnableDockerMCP struct{}
 	// ActionDisableDockerMCP is a message to disable Docker MCP.
 	ActionDisableDockerMCP struct{}
+	// ActionLoadSkill is fired when the user picks a skill from the
+	// Skills dialog.  The handler routes Name into
+	// Workspace.SaveSessionLoadedSkills, which appends it to the
+	// active session's LoadedSkills column - identical effect to the
+	// agent invoking the load_skill tool, just through a human-driven
+	// path.  Idempotent: re-selecting an already-loaded skill is a
+	// no-op write at the service layer.
+	ActionLoadSkill struct {
+		Name string
+	}
 
 	// ActionTerminalInput carries interactive terminal input. The apply
 	// function queues it for the child without blocking; the model runs it

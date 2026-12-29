@@ -143,6 +143,9 @@ type Workspace interface {
 	GetSession(ctx context.Context, sessionID string) (session.Session, error)
 	ListSessions(ctx context.Context) ([]session.Session, error)
 	RenameSession(ctx context.Context, sessionID, title string) (session.Session, error)
+	// SaveSessionLoadedSkills persists the per-session loaded-skill name set.
+	// Recorded activations become system messages in subsequent model steps.
+	SaveSessionLoadedSkills(ctx context.Context, sessionID string, names []string) error
 	DeleteSession(ctx context.Context, sessionID string) error
 	CreateAgentToolSessionID(messageID, toolCallID string) string
 	ParseAgentToolSessionID(sessionID string) (messageID string, toolCallID string, ok bool)

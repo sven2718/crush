@@ -295,8 +295,11 @@ func DiscoverWithStates(paths []string) ([]*Skill, []*SkillState) {
 	return skills, states
 }
 
-// ToPromptXML generates XML for injection into the system prompt.
-// Skills with DisableModelInvocation set to true are excluded.
+// ToPromptXML generates the `<available_skills>` block injected into
+// the system prompt.  Carries name + description + location only,
+// not the full SKILL.md body - the body lands separately via
+// `<loaded_skills>` once the model calls load_skill.  Skills with
+// DisableModelInvocation set to true are excluded.
 func ToPromptXML(skills []*Skill) string {
 	if len(skills) == 0 {
 		return ""
@@ -322,18 +325,75 @@ func ToPromptXML(skills []*Skill) string {
 	return sb.String()
 }
 
+// LoadedSkillsToPromptXML renders activated skills as a
+// `<loaded_skills>` block carrying each skill's full SKILL.md body
+// under `<instructions>` for replay at the point of activation.
+//
+// The SKILL.md body is wrapped in `<![CDATA[...]]>` so the model
+// sees prose, code samples, and inline angle brackets verbatim
+// instead of as `&amp;` / `&lt;` / `&apos;` entity soup.  Entity
+// escaping is correct for valid XML, but a SKILL.md body is mostly
+// markdown + shell + code samples that the model has to *read*, and
+// `it&apos;s` is strictly harder to read than `it's`.  See
+// writeCDATABody for the `]]>` defang trick.
+//
+// The caller decides which skills may be activated.
+func LoadedSkillsToPromptXML(skills []*Skill) string {
+	if len(skills) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("<loaded_skills>\n")
+	for _, s := range skills {
+		sb.WriteString("  <skill>\n")
+		fmt.Fprintf(&sb, "    <name>%s</name>\n", escape(s.Name))
+		fmt.Fprintf(&sb, "    <description>%s</description>\n", escape(s.Description))
+		fmt.Fprintf(&sb, "    <location>%s</location>\n", escape(s.SkillFilePath))
+		sb.WriteString("    <instructions><![CDATA[\n")
+		writeCDATABody(&sb, s.Instructions)
+		sb.WriteString("]]></instructions>\n")
+		sb.WriteString("  </skill>\n")
+	}
+	sb.WriteString("</loaded_skills>")
+	return sb.String()
+}
+
 // FormatInvocation generates XML for a skill when invoked as a user command.
+// Uses the same CDATA wrap as LoadedSkillsToPromptXML for the same reason:
+// the model has to read a markdown body, not parse XML.
 func (s *Skill) FormatInvocation() string {
 	var sb strings.Builder
 	sb.WriteString("<loaded_skill>\n")
 	fmt.Fprintf(&sb, "  <name>%s</name>\n", escape(s.Name))
 	fmt.Fprintf(&sb, "  <description>%s</description>\n", escape(s.Description))
 	fmt.Fprintf(&sb, "  <location>%s</location>\n", escape(s.SkillFilePath))
-	sb.WriteString("  <instructions>\n")
-	sb.WriteString(escape(s.Instructions))
-	sb.WriteString("\n  </instructions>\n")
+	sb.WriteString("  <instructions><![CDATA[\n")
+	writeCDATABody(&sb, s.Instructions)
+	sb.WriteString("]]></instructions>\n")
 	sb.WriteString("</loaded_skill>")
 	return sb.String()
+}
+
+// writeCDATABody emits `body` into `sb` such that it can sit safely
+// inside a `<![CDATA[...]]>` section.  Two concerns:
+//
+//  1. `]]>` is the only sequence CDATA can't contain.  We defang it
+//     with the standard `]]]]><![CDATA[>` split-and-rejoin trick: close
+//     the current section after the literal `]]`, then immediately
+//     open a new one starting with `>`.  Net rendered text is `]]>`
+//     verbatim; no XML parser sees a premature close.  Models aren't
+//     real parsers, but the defang costs nothing and the future
+//     SKILL.md author who writes about XML markup is glad we did.
+//
+//  2. The body always ends with a newline before the closing `]]>`,
+//     so the rendered prompt has `...content\n]]></instructions>`
+//     rather than `...content]]></instructions>` glued to the last
+//     line of the SKILL.md.
+func writeCDATABody(sb *strings.Builder, body string) {
+	sb.WriteString(strings.ReplaceAll(body, "]]>", "]]]]><![CDATA[>"))
+	if !strings.HasSuffix(body, "\n") {
+		sb.WriteString("\n")
+	}
 }
 
 func escape(s string) string {
