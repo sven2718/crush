@@ -102,6 +102,9 @@ func (q Question) Validate() error {
 	if len(q.Text) > MaxQuestionLength {
 		return fmt.Errorf("%s: text exceeds %d characters (got %d)", label, MaxQuestionLength, len(q.Text))
 	}
+	if len(q.Description) > MaxDescriptionLength {
+		return fmt.Errorf("%s: description exceeds %d characters (got %d)", label, MaxDescriptionLength, len(q.Description))
+	}
 	switch q.Type {
 	case TypeYesNo, TypeFreeText:
 		// No choices needed.
@@ -150,11 +153,15 @@ func (q Question) identifier() string {
 	return "[unnamed question]"
 }
 
+// Sanity caps on question payload sizes, measured in kB rather than
+// characters: generous enough that a well-formed question (which may
+// legitimately quote code, errors, or option lists) never trips them,
+// small enough to catch a runaway agent stuffing a whole file in.
 const (
-	MaxQuestionLength          = 240
-	MaxDescriptionLength       = 600
-	MaxChoiceLabelLength       = 200
-	MaxChoiceDescriptionLength = 200
+	MaxQuestionLength          = 16 * 1024
+	MaxDescriptionLength       = 16 * 1024
+	MaxChoiceLabelLength       = 1024
+	MaxChoiceDescriptionLength = 4 * 1024
 	MaxChoices                 = 5
 	MaxQuestions               = 5
 )

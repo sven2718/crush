@@ -73,10 +73,7 @@ func TestOverServer(t *testing.T) {
 		cwd := t.TempDir()
 		p := script(t, cwd, func(r request) reply {
 			if r.last() == "" {
-				return use(tools.QuestionToolName, tools.QuestionParams{Questions: []tools.QuestionItem{{
-					Type: "single_choice", Question: "Which color?", Description: "Pick one.",
-					Choices: []tools.QuestionChoice{{ID: "red", Label: "Red"}, {ID: "blue", Label: "Blue"}},
-				}}})
+				return use(tools.QuestionToolName, tools.QuestionParams{Question: "Which color? Red or blue?"})
 			}
 			return say("Noted")
 		})

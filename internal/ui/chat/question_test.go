@@ -97,3 +97,32 @@ func TestFormatQuestionAnswersWithoutMetadata(t *testing.T) {
 	got := formatQuestionAnswers(&sty, &message.ToolResult{Content: "Q1: Ok?\nUser answered: yes"}, 200)
 	require.Equal(t, "Q1: Ok?\nUser answered: yes", ansi.Strip(got))
 }
+
+func TestQuestionToolRenderPreservesFullQuestion(t *testing.T) {
+	t.Parallel()
+
+	const text = "Choose carefully with a deliberately long explanation\nalpha\nbeta\ngamma"
+	input, err := json.Marshal(tools.QuestionParams{Question: text})
+	require.NoError(t, err)
+	metadata, err := json.Marshal(tools.QuestionResponseMetadata{
+		Questions: []question.Question{{Text: text}},
+		Answers:   []question.Answer{{FillInText: "gamma, please"}},
+	})
+	require.NoError(t, err)
+
+	sty := styles.CharmtonePantera()
+	got := ansi.Strip((&QuestionToolRenderContext{}).RenderTool(&sty, 40, &ToolRenderOpts{
+		ToolCall: message.ToolCall{ID: "q1", Name: "question", Input: string(input), Finished: true},
+		Result: &message.ToolResult{
+			ToolCallID: "q1",
+			Content:    "Q1: question\nUser provided: gamma, please",
+			Metadata:   string(metadata),
+		},
+		Status: ToolStatusSuccess,
+	}))
+
+	for _, want := range []string{"alpha", "beta", "gamma", "gamma, please"} {
+		require.Contains(t, got, want)
+	}
+	require.NotContains(t, got, "…", "meaningful question text must wrap rather than being cut off")
+}

@@ -20,84 +20,11 @@ var questionDescription string
 
 // QuestionParams defines the parameters for the question tool.
 type QuestionParams struct {
-	Questions          []QuestionItem `json:"questions" description:"Questions to ask, 1 to 5"`
-	ConfirmTitle       string         `json:"confirm_title,omitempty" description:"Confirmation tab title, for batches"`
-	ConfirmDescription string         `json:"confirm_description,omitempty" description:"Confirmation tab summary, for batches"`
+	Question string `json:"question" description:"The question to ask Sven. Markdown is supported; keep it self-contained."`
 }
 
-// UnmarshalJSON handles models that double-serialize the questions field as a
-// JSON string instead of a native array.
-func (p *QuestionParams) UnmarshalJSON(data []byte) error {
-	type Alias QuestionParams
-	aux := &struct {
-		Questions json.RawMessage `json:"questions"`
-		*Alias
-	}{
-		Alias: (*Alias)(p),
-	}
-	if err := json.Unmarshal(data, aux); err != nil {
-		return err
-	}
-	if len(aux.Questions) == 0 {
-		return nil
-	}
-	// Try array first.
-	if err := json.Unmarshal(aux.Questions, &p.Questions); err != nil {
-		// Fall back to string-encoded JSON array.
-		var s string
-		if err2 := json.Unmarshal(aux.Questions, &s); err2 != nil {
-			return err
-		}
-		if err2 := json.Unmarshal([]byte(strings.TrimSpace(s)), &p.Questions); err2 != nil {
-			return fmt.Errorf("questions must be an array: %w", err2)
-		}
-	}
-	return nil
-}
-
-// QuestionItem is a single question from the tool input.
-type QuestionItem struct {
-	Label       string           `json:"label,omitempty" description:"Tab header, 3 words max"`
-	Type        string           `json:"type" description:"yes_no, single_choice, multi_choice, or free_text"`
-	Question    string           `json:"question" description:"One-line question"`
-	Description string           `json:"description,omitempty" description:"Optional markdown context shown below the question"`
-	Choices     []QuestionChoice `json:"choices,omitempty" description:"2 to 5 choices, for choice types"`
-	Options     []QuestionChoice `json:"-"` // alias for Choices, accepted but not advertised
-}
-
-// UnmarshalJSON accepts "options" as an alias for "choices", which some
-// models send, without listing it in the schema.
-func (q *QuestionItem) UnmarshalJSON(b []byte) error {
-	type plain QuestionItem
-	var aux struct {
-		plain
-		Options []QuestionChoice `json:"options"`
-	}
-	if err := json.Unmarshal(b, &aux); err != nil {
-		return err
-	}
-	*q = QuestionItem(aux.plain)
-	q.Options = aux.Options
-	return nil
-}
-
-// GetChoices returns choices, preferring the Choices field over Options.
-func (q QuestionItem) GetChoices() []QuestionChoice {
-	if len(q.Choices) > 0 {
-		return q.Choices
-	}
-	return q.Options
-}
-
-// QuestionChoice represents a selectable option.
-type QuestionChoice struct {
-	ID          string `json:"id" description:"Unique ID"`
-	Label       string `json:"label" description:"Display text"`
-	Description string `json:"description,omitempty" description:"Short detail"`
-}
-
-// QuestionResponseMetadata carries the structured questions and answers so
-// the UI can render them without parsing the LLM-facing text.
+// QuestionResponseMetadata carries the question and answer so the UI can
+// render them without parsing the LLM-facing text.
 type QuestionResponseMetadata struct {
 	Questions []question.Question `json:"questions"`
 	Answers   []question.Answer   `json:"answers"`
@@ -111,30 +38,17 @@ func NewQuestionTool(svc question.Service) fantasy.AgentTool {
 		func(ctx context.Context, params QuestionParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			sessionID := GetSessionFromContext(ctx)
 
-			if len(params.Questions) == 0 {
-				return fantasy.NewTextErrorResponse("at least one question is required"), nil
-			}
-			if len(params.Questions) > question.MaxQuestions {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("exceeds maximum of %d questions per batch (got %d). Split into multiple batches and tell the user there will be follow-up questions", question.MaxQuestions, len(params.Questions))), nil
-			}
-
-			questions := make([]question.Question, len(params.Questions))
-			for i, item := range params.Questions {
-				questions[i] = question.Question{
-					Type:        question.Type(item.Type),
-					Label:       item.Label,
-					Text:        item.Question,
-					Description: item.Description,
-					Choices:     convertChoices(item.GetChoices()),
-				}
+			if strings.TrimSpace(params.Question) == "" {
+				return fantasy.NewTextErrorResponse("question text is required"), nil
 			}
 
 			req := question.Request{
-				SessionID:          sessionID,
-				ToolCallID:         call.ID,
-				Questions:          questions,
-				ConfirmTitle:       params.ConfirmTitle,
-				ConfirmDescription: params.ConfirmDescription,
+				SessionID:  sessionID,
+				ToolCallID: call.ID,
+				Questions: []question.Question{{
+					Type: question.TypeFreeText,
+					Text: params.Question,
+				}},
 			}
 
 			answers, err := svc.Ask(ctx, req)
@@ -148,21 +62,17 @@ func NewQuestionTool(svc question.Service) fantasy.AgentTool {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
 
-			return formatAnswers(answers, questions)
+			return formatAnswers(answers, req.Questions)
 		},
 	)
 }
 
-func convertChoices(in []QuestionChoice) []question.Choice {
-	out := make([]question.Choice, len(in))
-	for i, c := range in {
-		out[i] = question.Choice{ID: c.ID, Label: c.Label, Description: c.Description}
-	}
-	return out
-}
-
-// formatAnswers converts answers into a tool response string for the LLM.
+// formatAnswers converts structured answers into the model-facing response
+// and preserves the original values as metadata for the chat renderer.
 func formatAnswers(answers []question.Answer, questions []question.Question) (fantasy.ToolResponse, error) {
+	if len(answers) == 0 {
+		answers = []question.Answer{{}}
+	}
 	var b strings.Builder
 	for i, answer := range answers {
 		if i > 0 {

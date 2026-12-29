@@ -8,12 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestQuestionSummaryTruncatesByCell(t *testing.T) {
+func TestQuestionSummaryPreservesFullQuestion(t *testing.T) {
 	t.Parallel()
 
-	item := tools.QuestionItem{Question: strings.Repeat("é", 80)}
-	require.Equal(t, strings.Repeat("é", 59)+"…",
-		questionSummary(tools.QuestionParams{Questions: []tools.QuestionItem{item}}))
-	require.Equal(t, strings.Repeat("é", 39)+"… (+1 more)",
-		questionSummary(tools.QuestionParams{Questions: []tools.QuestionItem{item, item}}))
+	question := strings.Repeat("é", 80) + "\n" + strings.Repeat("x", 100)
+	require.Equal(t, question, questionSummary(tools.QuestionParams{Question: question}))
 }

@@ -44,10 +44,11 @@ const (
 
 // NewFreeText creates a new free-text question component.
 func NewFreeText(sty *styles.Styles, req question.Question) *FreeText {
-	ta := newQuestionTextarea(sty, "Type your answer...", 1000)
+	ta := newQuestionTextarea(sty, "Type your answer...", -1)
 	ta.DynamicHeight = false
 	ta.MinHeight = freeTextMinEditorHeight
-	ta.MaxHeight = freeTextMaxEditorHeight
+	// Draw bounds the viewport. A positive MaxHeight also limits input lines.
+	ta.MaxHeight = 0
 	ta.SetHeight(freeTextMinEditorHeight)
 
 	return &FreeText{

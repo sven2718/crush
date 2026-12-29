@@ -754,12 +754,7 @@ func TestSlashCommand(t *testing.T) {
 
 func TestQuestions(t *testing.T) {
 	t.Parallel()
-	question := tools.QuestionParams{Questions: []tools.QuestionItem{{
-		Type:        "single_choice",
-		Question:    "Which color?",
-		Description: "Pick one.",
-		Choices:     []tools.QuestionChoice{{ID: "red", Label: "Red"}, {ID: "blue", Label: "Blue"}},
-	}}}
+	question := tools.QuestionParams{Question: "Which color? Red or blue?"}
 	asking := acp.ClientCapabilities{Elicitation: &acp.ElicitationCapabilities{Form: &acp.ElicitationFormCapabilities{}}}
 
 	t.Run("a client without forms is never asked", func(t *testing.T) {

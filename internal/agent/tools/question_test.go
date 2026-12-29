@@ -12,71 +12,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestQuestionParamsUnmarshalJSON_NativeArray(t *testing.T) {
+func TestFormatAnswers_Answered(t *testing.T) {
 	t.Parallel()
-	input := `{"questions": [{"type": "yes_no", "question": "OK?", "description": "test"}]}`
-	var p QuestionParams
-	require.NoError(t, json.Unmarshal([]byte(input), &p))
-	require.Len(t, p.Questions, 1)
-	require.Equal(t, "OK?", p.Questions[0].Question)
-}
-
-func TestQuestionParamsUnmarshalJSON_StringEncodedArray(t *testing.T) {
-	t.Parallel()
-	// Simulates a model that double-serializes the questions field.
-	inner := `[{"type":"yes_no","question":"OK?","description":"test"}]`
-	encoded, _ := json.Marshal(inner)
-	input := `{"questions": ` + string(encoded) + `}`
-	var p QuestionParams
-	require.NoError(t, json.Unmarshal([]byte(input), &p))
-	require.Len(t, p.Questions, 1)
-	require.Equal(t, "OK?", p.Questions[0].Question)
-}
-
-func TestQuestionParamsUnmarshalJSON_StringEncodedWithWhitespace(t *testing.T) {
-	t.Parallel()
-	inner := `  [{"type":"single_choice","question":"Pick","description":"d","choices":[{"id":"a","label":"A"}]}]  `
-	encoded, _ := json.Marshal(inner)
-	input := `{"questions": ` + string(encoded) + `, "confirm_title": "Go?"}`
-	var p QuestionParams
-	require.NoError(t, json.Unmarshal([]byte(input), &p))
-	require.Len(t, p.Questions, 1)
-	require.Equal(t, "Pick", p.Questions[0].Question)
-	require.Equal(t, "Go?", p.ConfirmTitle)
-}
-
-func TestQuestionParamsUnmarshalJSON_InvalidString(t *testing.T) {
-	t.Parallel()
-	encoded, _ := json.Marshal("not valid json")
-	input := `{"questions": ` + string(encoded) + `}`
-	var p QuestionParams
-	require.Error(t, json.Unmarshal([]byte(input), &p))
-}
-
-func TestFormatAnswer_MultiChoiceWithFillIn(t *testing.T) {
-	answer := question.Answer{
-		SelectedIDs: []string{"speed", "readability"},
-		FillInText:  "maintainability",
-	}
-	resp, err := formatAnswer(&answer, question.TypeMultiChoice)
+	answers := []question.Answer{{FillInText: "ship it"}}
+	questions := []question.Question{{Text: "Proceed with the release?", Type: question.TypeFreeText}}
+	resp, err := formatAnswers(answers, questions)
 	require.NoError(t, err)
-	require.Contains(t, resp.Content, `User selected: ["speed","readability"]`)
-	require.Contains(t, resp.Content, "User provided: maintainability")
+	require.Contains(t, resp.Content, "Q1: Proceed with the release?")
+	require.Contains(t, resp.Content, "User provided: ship it")
 }
 
-func TestFormatAnswer_SelectionsOnly(t *testing.T) {
-	answer := question.Answer{SelectedIDs: []string{"gardening"}}
-	resp, err := formatAnswer(&answer, question.TypeSingleChoice)
+func TestFormatAnswers_Skipped(t *testing.T) {
+	t.Parallel()
+	questions := []question.Question{{Text: "Proceed?", Type: question.TypeFreeText}}
+	resp, err := formatAnswers(nil, questions)
 	require.NoError(t, err)
-	require.Contains(t, resp.Content, `User selected: ["gardening"]`)
-	require.NotContains(t, resp.Content, "User provided")
-}
+	require.Contains(t, resp.Content, "User skipped this question")
 
-func TestFormatAnswer_Skipped(t *testing.T) {
-	answer := question.Answer{}
-	resp, err := formatAnswer(&answer, question.TypeFreeText)
+	resp, err = formatAnswers([]question.Answer{{}}, questions)
 	require.NoError(t, err)
-	require.Equal(t, "User skipped this question", resp.Content)
+	require.Contains(t, resp.Content, "User skipped this question")
 }
 
 func TestFormatAnswers_AttachesMetadata(t *testing.T) {
@@ -109,7 +64,7 @@ func TestQuestionCancelledTurnIsACancellation(t *testing.T) {
 	}()
 	resp, err := tool.Run(ctx, fantasy.ToolCall{
 		ID: "c", Name: QuestionToolName,
-		Input: `{"questions":[{"type":"yes_no","question":"Proceed?"}]}`,
+		Input: `{"question":"Proceed?"}`,
 	})
 	require.NoError(t, err)
 	require.True(t, resp.StopTurn, "the turn ends instead of retrying")
@@ -117,13 +72,15 @@ func TestQuestionCancelledTurnIsACancellation(t *testing.T) {
 	require.Contains(t, resp.Metadata, string(message.ToolResultOutcomeCancelled))
 }
 
-// TestQuestionOptionsAlias verifies "options" still decodes as choices
-// though the schema no longer lists it.
-func TestQuestionOptionsAlias(t *testing.T) {
+// TestQuestionFreeformSchema verifies the fork's single free-text parameter
+// and that the tool description tells the agent to address Sven.
+func TestQuestionFreeformSchema(t *testing.T) {
 	t.Parallel()
 	var p QuestionParams
-	require.NoError(t, json.Unmarshal([]byte(`{"questions":[{"type":"single_choice","question":"q","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}]}`), &p))
-	require.Len(t, p.Questions[0].GetChoices(), 2)
-	items := NewQuestionTool(nil).Info().Parameters["questions"].(map[string]any)["items"].(map[string]any)
-	require.NotContains(t, items["properties"], "options")
+	require.NoError(t, json.Unmarshal([]byte(`{"question":"Which option?"}`), &p))
+	require.Equal(t, "Which option?", p.Question)
+	info := NewQuestionTool(nil).Info()
+	require.Contains(t, info.Parameters, "question")
+	require.NotContains(t, info.Parameters, "questions")
+	require.Contains(t, info.Description, "Ask Sven")
 }

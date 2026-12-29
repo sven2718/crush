@@ -1,18 +1,17 @@
-Ask the user structured questions and wait for the answers. Use it for clarification, confirmation, or a choice you cannot make yourself.
+Ask Sven a question and receive his free-text answer.
 
-Enforced limits (violations return an error):
-- At most 5 questions per call. For more, split into batches and tell the user follow-ups are coming.
-- Every question needs a one-line `question`; a short markdown `description` is optional.
-- `single_choice` and `multi_choice` need 2 to 5 `choices`, each with a `label`.
+Provide a single `question` string (markdown supported). Sven sees the
+question, types his answer, and the answer
+comes back as the tool result. If you want Sven to pick between options, name
+the options in the text and let him answer in his own words.
 
-Types:
-- `yes_no`: only for a proposition the user accepts or rejects ("Delete these files?"). Never for A-vs-B or preference questions.
-- `single_choice`: pick one, including binary choices like "TypeScript or Go?".
-- `multi_choice`: pick one or more.
-- `free_text`: open-ended answer.
+## When to use
 
-Choice questions already include a free-text fill-in, so never add an "Other" choice.
+- You need information Sven likely has (taste, intent, project context).
+- You want to confirm a destructive or ambiguous action.
+- You're running an interactive GUI session, and it would be helpful for Sven to
+  perform an in-game action or report on the state of the running game.
 
-Several questions render as tabs and end on a confirmation screen. Set `confirm_title` (e.g. "Ready to go?") and `confirm_description`, a summary of what will happen written as if you know their answers.
+## When not to use
 
-Do not ask what code, docs, or other tools can tell you, or ask permission for a tool call (the permission system does that).
+- Questions answerable by reading code, consulting docs, or loading skills.

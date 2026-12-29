@@ -46,7 +46,11 @@ func (q *QuestionToolRenderContext) RenderTool(sty *styles.Styles, width int, op
 	}
 
 	headerText := questionSummary(params)
-	header := toolHeader(sty, opts.Status, "Question", cappedWidth, opts, headerText)
+	// The question is the content the user needs to answer, not an
+	// incidental tool parameter. Always wrap it in full.
+	headerOpts := *opts
+	headerOpts.ExpandedContent = true
+	header := toolHeader(sty, opts.Status, "Question", cappedWidth, &headerOpts, headerText)
 	if opts.Compact {
 		return header
 	}
@@ -67,17 +71,9 @@ func (q *QuestionToolRenderContext) RenderTool(sty *styles.Styles, width int, op
 	return joinToolParts(header, sty.Tool.Body.Render(body))
 }
 
-// questionSummary builds a short header summary from the question params.
+// questionSummary returns the complete question for the header.
 func questionSummary(params tools.QuestionParams) string {
-	n := len(params.Questions)
-	if n == 0 {
-		return ""
-	}
-	if n == 1 {
-		return ansi.Truncate(params.Questions[0].Question, 60, "…")
-	}
-	first := ansi.Truncate(params.Questions[0].Question, 40, "…")
-	return fmt.Sprintf("%s (+%d more)", first, n-1)
+	return params.Question
 }
 
 // formatQuestionAnswers renders each question with its answer and notes
@@ -105,7 +101,7 @@ func formatQuestionAnswers(sty *styles.Styles, result *message.ToolResult, width
 			sty.Tool.TodoStatusNote.Render(q.Text),
 			styleAnswer(sty, q, a),
 		)
-		lines = append(lines, ansi.Truncate(line, width, "…"))
+		lines = append(lines, ansi.Wrap(line, width, ""))
 
 		for _, note := range answerNotes(q, a) {
 			lines = append(lines, ansi.Truncate(sty.Tool.TodoStatusNote.Render("  ╰ "+note), width, "…"))
