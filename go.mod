@@ -48,6 +48,7 @@ require (
 	github.com/dlclark/regexp2/v2 v2.10.1
 	github.com/dustin/go-humanize v1.1.0
 	github.com/gen2brain/beeep v0.11.3
+	github.com/gen2brain/webp v0.6.4
 	github.com/go-git/go-git/v5 v5.19.3
 	github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0
 	github.com/google/uuid v1.6.0

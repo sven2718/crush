@@ -184,8 +184,34 @@ func TestViewToolBlocksOversizedImages(t *testing.T) {
 		FilePath: filePath,
 	})
 
+	// Undecodable bytes can't be compressed down to the API slot, so
+	// view still refuses them -- with a decode-centric message now.
 	require.True(t, resp.IsError)
-	require.Contains(t, resp.Content, "Image file is too large")
+	require.Contains(t, resp.Content, "Image file is corrupt or not a valid image")
+}
+
+func TestViewToolCompressesOversizedImages(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	filePath := filepath.Join(workingDir, "big-but-valid.png")
+
+	// A large gradient PNG: comfortably over MaxViewSize on disk as
+	// uncompressed-ish PNG data, but the prepare pipeline's WebP
+	// ladder must bring the returned image under the byte budget.
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, makeGradientImage(2600, 2600)))
+	require.NoError(t, os.WriteFile(filePath, buf.Bytes(), 0o644))
+
+	tool := newViewToolForTest(t, workingDir)
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	ctx = context.WithValue(ctx, SupportsImagesContextKey, true)
+	resp := runViewTool(t, tool, ctx, ViewParams{
+		FilePath: filePath,
+	})
+
+	require.False(t, resp.IsError, "valid oversized images should be compressed, not refused: %s", resp.Content)
+	require.Contains(t, resp.Content, "Image prepared for the model")
 }
 
 func TestViewToolImageValidation(t *testing.T) {

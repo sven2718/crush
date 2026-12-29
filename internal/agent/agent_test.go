@@ -1306,6 +1306,50 @@ func TestWorkaroundProviderMediaLimitations_TextOnlyModel(t *testing.T) {
 	require.True(t, ok)
 }
 
+// The placeholder that stands in for a media result must carry any note
+// the tool attached to the media (view's compression narration), or the
+// note is silently lost for non-Anthropic providers.
+func TestWorkaroundProviderMediaLimitations_PlaceholderKeepsMediaNote(t *testing.T) {
+	env := testEnv(t)
+	sa := testSessionAgent(env, nil, nil, "test prompt")
+	agent := sa.(*sessionAgent)
+
+	pngBase64 := base64.StdEncoding.EncodeToString([]byte("fake-png-data"))
+
+	messages := []fantasy.Message{
+		{
+			Role: fantasy.MessageRoleTool,
+			Content: []fantasy.MessagePart{
+				fantasy.ToolResultPart{
+					ToolCallID: "call_1",
+					Output: fantasy.ToolResultOutputContentMedia{
+						Data:      pngBase64,
+						MediaType: "image/png",
+						Text:      "Image prepared for the model: 2600x2600 image/png -> 2000x2000 image/webp q=85.",
+					},
+				},
+			},
+		},
+	}
+
+	largeModel := Model{
+		ModelCfg: config.SelectedModel{Provider: "openai"},
+		CatwalkCfg: catwalk.Model{
+			Capabilities: catwalk.Capabilities{Vision: true},
+		},
+	}
+
+	result := agent.workaroundProviderMediaLimitations(messages, largeModel)
+
+	require.GreaterOrEqual(t, len(result), 1)
+	tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](result[0].Content[0])
+	require.True(t, ok)
+	text, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentText](tr.Output)
+	require.True(t, ok)
+	require.Contains(t, text.Text, "see attached file")
+	require.Contains(t, text.Text, "Image prepared for the model")
+}
+
 func TestWorkaroundProviderMediaLimitations_VisionModel(t *testing.T) {
 	env := testEnv(t)
 	sa := testSessionAgent(env, nil, nil, "test prompt")

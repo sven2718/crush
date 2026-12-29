@@ -250,7 +250,16 @@ func mcpToolResponse(ctx context.Context, result mcp.ToolResult) fantasy.ToolRes
 	}
 	response := fantasy.NewMediaResponse(result.Data, result.MediaType)
 	if result.Type == "image" {
-		response = fantasy.NewImageResponse(result.Data, result.MediaType)
+		// Re-encode lossily for the same reason View does: cumulative
+		// image bytes wedge long sessions, not individual screenshots.
+		data, mediaType, note, err := prepareImageForModel(result.Data, result.MediaType, ImagePrepOptions{})
+		if err != nil {
+			return fantasy.NewTextErrorResponse(fmt.Sprintf("preparing MCP image for model: %v", err))
+		}
+		response = fantasy.NewImageResponse(data, mediaType)
+		if note != "" {
+			result.Content = strings.TrimSpace(result.Content + "\n\n" + note)
+		}
 	}
 	response.Content = result.Content
 	return response

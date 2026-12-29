@@ -1100,6 +1100,11 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			}
 
 			prepared.Messages = dropEmptyToolMedia(prepared.Messages)
+			var evictedImages int
+			prepared.Messages, evictedImages = evictOldImagesToFitPayloadBudget(prepared.Messages)
+			if evictedImages > 0 {
+				slog.Info("Evicted old images to fit request payload budget", "session_id", call.SessionID, "evicted", evictedImages, "budget_bytes", MaxImagePayloadBytes)
+			}
 			prepared.Messages = a.workaroundProviderMediaLimitations(prepared.Messages, largeModel)
 
 			lastSystemRoleInx := 0
@@ -2375,6 +2380,131 @@ func (a *sessionAgent) convertToToolResult(result fantasy.ToolResultContent) mes
 	return baseResult
 }
 
+// MaxImagePayloadBytes caps the total base64-encoded image data we put
+// on the wire in a single request.
+//
+// Anthropic enforces a hard 32 MB limit on the v1/messages request body
+// at the Cloudflare edge layer; the API returns 413 request_too_large
+// and the body never reaches their servers. Once a session accumulates
+// enough image tool results (a long research session, a tax-form
+// processing run, a multi-hour playtest with screenshots), every turn
+// replays the bloated history and the session is permanently wedged.
+//
+// We can't trim what's already in the SQLite session store without
+// rewriting user-visible history, but we *can* rewrite tool results
+// at request-build time. Older images are usually less relevant -- the
+// model has had subsequent turns to extract whatever information it
+// needed -- so a ring-buffer-style eviction of the oldest image bytes
+// is the cheapest correct fix.
+//
+// 24 MB base64 ≈ 18 MB raw image bytes, leaving ~8 MB for system
+// prompts, tool definitions, and conversation text. The eager
+// input-side WebP re-encoding in tools.prepareImageForModel makes
+// individual images much smaller (5-10x for PDF page screenshots), so
+// in practice eviction only fires on already-bloated sessions
+// recorded before the eager-recompress change shipped.
+const MaxImagePayloadBytes = 24 * 1024 * 1024
+
+// evictOldImagesToFitPayloadBudget walks messages oldest-to-newest and,
+// if the total base64-encoded image payload exceeds
+// MaxImagePayloadBytes, replaces the oldest tool-result images with
+// text placeholders until the payload is back under ~80% of budget.
+//
+// Eviction is transparent at the request-build level: the session
+// store keeps the original image bytes intact for replay and UI
+// inspection. Only the message list handed to the provider is
+// rewritten, and only for this one request -- the next turn re-runs
+// the same eviction logic against the same store.
+//
+// We evict to 80% of budget rather than just under 100% so that the
+// next few turns of normal image activity don't immediately trigger
+// another eviction. Each eviction round invalidates the provider's
+// prompt cache at the eviction boundary (Anthropic's prefix cache
+// breaks on the first divergent token); amortizing that cost across
+// several turns is well worth a few MB of headroom.
+//
+// Placeholder text preserves the tool_call_id linkage (provider
+// requires it to match the assistant's tool_use block) and notes the
+// original mime/size, so the model can decide whether to ask the user
+// to re-share if it actually needs that image again.
+//
+// Returns the (possibly rewritten) message list and the number of
+// images that were evicted (0 if none).
+func evictOldImagesToFitPayloadBudget(messages []fantasy.Message) ([]fantasy.Message, int) {
+	// Pass 1: enumerate image-bearing tool results in order, summing
+	// base64 bytes. We measure len(media.Data) directly because the Data
+	// field is already base64-encoded -- that's the wire size we care
+	// about for Anthropic's HTTP body cap.
+	type imgRef struct {
+		msgIdx, partIdx int
+		bytes           int
+		mediaType       string
+	}
+	var images []imgRef
+	var totalBytes int
+	for mi, msg := range messages {
+		for pi, part := range msg.Content {
+			trp, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part)
+			if !ok {
+				continue
+			}
+			media, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentMedia](trp.Output)
+			if !ok {
+				continue
+			}
+			sz := len(media.Data)
+			images = append(images, imgRef{
+				msgIdx: mi, partIdx: pi,
+				bytes:     sz,
+				mediaType: media.MediaType,
+			})
+			totalBytes += sz
+		}
+	}
+	if totalBytes <= MaxImagePayloadBytes {
+		return messages, 0
+	}
+
+	// Pass 2: evict oldest until under 80% of budget.
+	targetBytes := MaxImagePayloadBytes * 4 / 5
+
+	// Shallow-copy the message slice; deep-copy a message's Content only
+	// when we're about to mutate it. This keeps unmodified messages
+	// shared with the caller's slice and minimizes garbage.
+	out := make([]fantasy.Message, len(messages))
+	copy(out, messages)
+	copiedMsg := make(map[int]struct{})
+
+	evicted := 0
+	for _, img := range images {
+		if totalBytes <= targetBytes {
+			break
+		}
+		if _, ok := copiedMsg[img.msgIdx]; !ok {
+			content := make([]fantasy.MessagePart, len(out[img.msgIdx].Content))
+			copy(content, out[img.msgIdx].Content)
+			out[img.msgIdx].Content = content
+			copiedMsg[img.msgIdx] = struct{}{}
+		}
+		old, _ := fantasy.AsMessagePart[fantasy.ToolResultPart](out[img.msgIdx].Content[img.partIdx])
+		out[img.msgIdx].Content[img.partIdx] = fantasy.ToolResultPart{
+			ToolCallID: old.ToolCallID,
+			Output: fantasy.ToolResultOutputContentText{
+				Text: fmt.Sprintf(
+					"[image evicted from this request to fit Anthropic's 32 MB cap; "+
+						"was %s, ~%d bytes base64. The model viewed this image earlier in "+
+						"the conversation; ask the user to re-share if it's needed again.]",
+					img.mediaType, img.bytes,
+				),
+			},
+			ProviderOptions: old.ProviderOptions,
+		}
+		totalBytes -= img.bytes
+		evicted++
+	}
+	return out, evicted
+}
+
 // workaroundProviderMediaLimitations converts media content in tool results to
 // user messages for providers that don't natively support images in tool results.
 //
@@ -2386,8 +2516,15 @@ func (a *sessionAgent) convertToToolResult(result fantasy.ToolResultContent) mes
 //
 // Solution: For these providers, we:
 //  1. Replace the media in the tool result with a text placeholder
-//  2. Inject a user message immediately after with the image as a file attachment
+//  2. Inject a user message with the image as a file attachment
 //  3. This maintains the tool execution flow while working around API limitations
+//
+// The synthetic user messages are emitted after the contiguous run of tool
+// messages ends, never between two tool messages: chat-completions
+// validators (OpenAI's own, and stricter OpenAI-compatible backends such as
+// Moonshot/Kimi) require every tool message answering an assistant's
+// tool_calls to immediately follow that assistant message, so a user
+// message interleaved in the run invalidates every tool result after it.
 //
 // Anthropic and Bedrock support images natively in tool results, so we skip
 // this workaround for them.
@@ -2395,7 +2532,7 @@ func (a *sessionAgent) convertToToolResult(result fantasy.ToolResultContent) mes
 // Example transformation:
 //
 //	BEFORE: [tool result: image data]
-//	AFTER:  [tool result: "Image loaded - see attached"], [user: image attachment]
+//	AFTER:  [tool result: "Image loaded - see attached"], [user: image attachment] (after the tool run)
 func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Message, largeModel Model) []fantasy.Message {
 	providerSupportsMedia := largeModel.ModelCfg.Provider == string(catwalk.InferenceProviderAnthropic) ||
 		largeModel.ModelCfg.Provider == string(catwalk.InferenceProviderBedrock) ||
@@ -2408,9 +2545,12 @@ func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Mes
 	supportsImages := largeModel.CatwalkCfg.Capabilities.Vision
 
 	convertedMessages := make([]fantasy.Message, 0, len(messages))
+	var deferredMediaUsers []fantasy.Message
 
 	for _, msg := range messages {
 		if msg.Role != fantasy.MessageRoleTool {
+			convertedMessages = append(convertedMessages, deferredMediaUsers...)
+			deferredMediaUsers = nil
 			convertedMessages = append(convertedMessages, msg)
 			continue
 		}

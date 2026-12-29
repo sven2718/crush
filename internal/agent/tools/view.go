@@ -58,15 +58,25 @@ func viewDescription(readLimit int) string {
 }
 
 type ViewParams struct {
-	FilePath string `json:"file_path"`
-	Offset   int    `json:"offset,omitempty" description:"0-based start line"`
-	Limit    int    `json:"limit,omitempty"`
+	FilePath string `json:"file_path" description:"The path to the file to read"`
+	Offset   int    `json:"offset,omitempty" description:"The line number to start reading from (0-based)"`
+	Limit    int    `json:"limit,omitempty" description:"The number of lines to read"`
+	// Image overrides apply only when the file is an image. By default
+	// images are re-encoded as lossy WebP (long edge capped at 2000px,
+	// byte budget MaxViewSize) so they always fit the provider's upload
+	// slot; set these when the default packaging destroys detail you need.
+	ImageFormat       string `json:"image_format,omitempty" description:"Force the encoding for image files: \"webp\" (default), \"png\" (lossless - use for pixel-exact checks), or \"jpeg\""`
+	ImageQuality      int    `json:"image_quality,omitempty" description:"Lossy encoder quality 1-100 for image files (default 85); ignored for png"`
+	ImageMaxDimension int    `json:"image_max_dimension,omitempty" description:"Long-edge pixel cap for image files (default 2000)"`
 }
 
 type ViewPermissionsParams struct {
-	FilePath string `json:"file_path"`
-	Offset   int    `json:"offset"`
-	Limit    int    `json:"limit"`
+	FilePath          string `json:"file_path"`
+	Offset            int    `json:"offset"`
+	Limit             int    `json:"limit"`
+	ImageFormat       string `json:"image_format,omitempty"`
+	ImageQuality      int    `json:"image_quality,omitempty"`
+	ImageMaxDimension int    `json:"image_max_dimension,omitempty"`
 }
 
 type ViewResourceType string
@@ -237,15 +247,30 @@ func NewViewTool(
 
 			isSupportedImage, mimeType := getImageMimeType(filePath)
 			if isSupportedImage {
-				if fileInfo.Size() > MaxViewSize {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is too large (%d bytes). Maximum size is %d bytes",
-						fileInfo.Size(), MaxViewSize)), nil
+				// Guard against absurd reads (a 4GB "image" would OOM the
+				// process long before any provider saw it); anything plausibly
+				// viewable gets read and then massaged to fit the API slot.
+				if fileInfo.Size() > maxImageReadBytes {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is too large to read (%d bytes). Maximum readable size is %d bytes",
+						fileInfo.Size(), maxImageReadBytes)), nil
 				}
 				if !GetSupportsImagesFromContext(ctx) {
 					return UnsupportedMediaResponse(GetModelNameFromContext(ctx)), nil
 				}
 
-				imageData, readErr := os.ReadFile(realPath)
+				switch params.ImageFormat {
+				case "", "webp", "png", "jpeg":
+				default:
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Invalid image_format %q (want webp, png, or jpeg)", params.ImageFormat)), nil
+				}
+				if params.ImageQuality < 0 || params.ImageQuality > 100 {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Invalid image_quality %d (want 1-100)", params.ImageQuality)), nil
+				}
+				if params.ImageMaxDimension < 0 {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Invalid image_max_dimension %d (want a positive pixel count)", params.ImageMaxDimension)), nil
+				}
+
+				imageData, readErr := readFile(ctx, realPath)
 				if readErr != nil {
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read image file: %s", readErr)), nil
 				}

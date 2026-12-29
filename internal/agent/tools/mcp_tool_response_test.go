@@ -11,7 +11,7 @@ import (
 func TestMCPToolResponse(t *testing.T) {
 	t.Parallel()
 
-	shot := mcp.ToolResult{Type: "image", Content: "Page title: Home", Data: []byte("png"), MediaType: "image/png"}
+	shot := mcp.ToolResult{Type: "media", Content: "Page title: Home", Data: []byte("media"), MediaType: "application/octet-stream"}
 	sees := context.WithValue(t.Context(), SupportsImagesContextKey, true)
 
 	got := mcpToolResponse(sees, shot)

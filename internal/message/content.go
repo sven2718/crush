@@ -492,10 +492,11 @@ func (m *Message) AppendContent(delta string) {
 }
 
 func (m *Message) AppendReasoningContent(delta string) {
-	if i := m.textReasoning(); i >= 0 {
-		c := m.Parts[i].(ReasoningContent)
-		c.Thinking += delta
-		m.Parts[i] = c
+	if i := m.lastReasoning(); i < 0 || m.Parts[i].(ReasoningContent).FinishedAt != 0 || m.Parts[i].(ReasoningContent).RedactedData != "" {
+		m.Parts = append(m.Parts, ReasoningContent{
+			Thinking:  delta,
+			StartedAt: time.Now().Unix(),
+		})
 		return
 	}
 	m.Parts = append(m.Parts, ReasoningContent{
@@ -871,8 +872,9 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 				}
 			}
 			parts = append(parts, fantasy.ToolResultPart{
-				ToolCallID: result.ToolCallID,
-				Output:     content,
+				ToolCallID:     result.ToolCallID,
+				Output:         content,
+				ClientMetadata: result.Metadata,
 			})
 		}
 		messages = append(messages, fantasy.Message{
