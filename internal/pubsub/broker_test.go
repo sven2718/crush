@@ -231,6 +231,26 @@ func TestCoalescingBroker_MustDeliverTakesOverPendingInPlace(t *testing.T) {
 	}, describe(drain(t, ch)))
 }
 
+func TestBroker_DropWarningRateLimit(t *testing.T) {
+	t.Parallel()
+
+	b := NewBroker[int]()
+	start := time.Unix(100, 0)
+	drops, warn := b.recordDrop(start)
+	require.True(t, warn)
+	require.Equal(t, uint64(1), drops)
+
+	for range 100 {
+		drops, warn = b.recordDrop(start.Add(dropWarningInterval / 2))
+		require.False(t, warn)
+	}
+	require.Equal(t, uint64(101), drops)
+
+	drops, warn = b.recordDrop(start.Add(dropWarningInterval))
+	require.True(t, warn)
+	require.Equal(t, uint64(102), drops)
+}
+
 func TestBroker_ShutdownWithStalledReaderStopsPump(t *testing.T) {
 	t.Parallel()
 

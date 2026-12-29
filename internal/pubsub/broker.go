@@ -5,7 +5,8 @@
 //
 //   - [Broker.Publish] is best-effort and lossy under contention. If a
 //     subscriber's channel is full, the event is dropped for that
-//     subscriber, a warning is logged, and a counter is incremented.
+//     subscriber, a rate-limited warning is logged, and a counter is
+//     incremented.
 //     This is the right choice for high-frequency intermediate updates
 //     (e.g. streaming token deltas) where only the latest state
 //     matters.
@@ -34,6 +35,7 @@ package pubsub
 import (
 	"context"
 	"log/slog"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -55,17 +57,23 @@ const (
 	// shutdownDrainTimeout bounds how long a subscription keeps delivering
 	// its remaining events after [Broker.Shutdown].
 	shutdownDrainTimeout = 100 * time.Millisecond
+
+	// dropWarningInterval bounds log volume independently of drop volume.
+	dropWarningInterval = time.Second
 )
 
 type Broker[T any] struct {
 	subs                 map[*subscription[T]]struct{}
 	coalesceKey          func(Event[T]) string
+	payloadType          string
 	mu                   sync.RWMutex
 	done                 chan struct{}
 	subCount             int
+	nextSubscriberID     atomic.Uint64
 	channelBufferSize    int
 	mustDeliverTimeout   time.Duration
 	dropCount            atomic.Uint64
+	lastDropWarning      atomic.Int64
 	mustDeliverDropCount atomic.Uint64
 }
 
@@ -77,6 +85,7 @@ func NewBrokerWithOptions[T any](channelBufferSize int) *Broker[T] {
 	return &Broker[T]{
 		subs:               make(map[*subscription[T]]struct{}),
 		done:               make(chan struct{}),
+		payloadType:        reflect.TypeFor[T]().String(),
 		channelBufferSize:  channelBufferSize,
 		mustDeliverTimeout: defaultMustDeliverTimeout,
 	}
@@ -155,6 +164,7 @@ func (b *Broker[T]) subscribe(ctx context.Context, onDrop func()) <-chan Event[T
 	}
 
 	sub := &subscription[T]{
+		id: b.nextSubscriberID.Add(1),
 		// Unbuffered so pending events stay in the queue where they can
 		// still be coalesced.
 		out:    make(chan Event[T]),
@@ -231,10 +241,14 @@ func (b *Broker[T]) Publish(t EventType, payload T) {
 	for sub := range b.subs {
 		if !sub.publish(event, key) {
 			// Queue is full, subscriber is slow — skip this event.
-			// Lossy by design; counted and logged so saturation is
-			// observable.
-			b.dropCount.Add(1)
-			slog.Warn("Pubsub buffer full; dropping event", "type", t)
+			// Lossy by design; rate-limit local logs and notify the subscriber
+			// so a lagging client can resynchronize.
+			drops, warn := b.recordDrop(time.Now())
+			if warn {
+				slog.Warn("Pubsub buffer full; dropping event",
+					"type", t, "broker", b.payloadType,
+					"subscriber", sub.id, "drops", drops)
+			}
 			sub.dropped()
 		}
 	}
@@ -276,9 +290,25 @@ func (b *Broker[T]) PublishMustDeliver(ctx context.Context, t EventType, payload
 		}
 		b.mustDeliverDropCount.Add(1)
 		slog.Error("PublishMustDeliver timed out delivering event",
-			"type", t, "timeout", timeout)
+			"type", t, "broker", b.payloadType,
+			"subscriber", sub.id, "timeout", timeout)
 		sub.dropped()
 	}
+}
+
+// recordDrop counts every dropped delivery but permits at most one warning
+// per broker per interval. The returned count includes all prior drops.
+func (b *Broker[T]) recordDrop(now time.Time) (uint64, bool) {
+	drops := b.dropCount.Add(1)
+	nowNanos := now.UnixNano()
+	lastNanos := b.lastDropWarning.Load()
+	if lastNanos != 0 && now.Sub(time.Unix(0, lastNanos)) < dropWarningInterval {
+		return drops, false
+	}
+	if !b.lastDropWarning.CompareAndSwap(lastNanos, nowNanos) {
+		return drops, false
+	}
+	return drops, true
 }
 
 func (b *Broker[T]) key(event Event[T]) string {
@@ -298,6 +328,7 @@ type item[T any] struct {
 // subscription is one subscriber: publishers fill a bounded queue and a
 // pump goroutine feeds out.
 type subscription[T any] struct {
+	id    uint64
 	out   chan Event[T]
 	queue chan *item[T]
 
