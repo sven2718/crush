@@ -595,6 +595,67 @@ func (Attribution) JSONSchemaExtend(schema *jsonschema.Schema) {
 	}
 }
 
+// ArchiveRemotes is an ordered list of candidate URLs for the shared
+// session-archive git remote.  The JSON form accepts either a single
+// string (the original `archive_remote` shape) or an array of
+// strings, so existing configs keep working unchanged.
+type ArchiveRemotes []string
+
+// UnmarshalJSON accepts `"url"` (one candidate) or `["url", ...]`
+// (ordered candidates, first reachable wins).
+func (r *ArchiveRemotes) UnmarshalJSON(data []byte) error {
+	var single string
+	if err := json.Unmarshal(data, &single); err == nil {
+		if single == "" {
+			*r = nil
+		} else {
+			*r = ArchiveRemotes{single}
+		}
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(data, &list); err != nil {
+		return fmt.Errorf("archive_remote: must be a string or a list of strings")
+	}
+	// Drop empty entries so a trailing "" can't masquerade as a
+	// candidate (git would resolve it to the cwd).
+	out := list[:0]
+	for _, u := range list {
+		if u != "" {
+			out = append(out, u)
+		}
+	}
+	*r = out
+	return nil
+}
+
+// WebToolBackend selects an optional provider-API backend for a
+// built-in web tool (web_search, fetch).  When omitted the tool keeps
+// its local default implementation (search-engine scraping for
+// web_search, direct HTTP fetch for fetch).
+//
+// Two backend shapes exist:
+//
+//   - Provider only ({"provider": "kimi"}): the provider exposes
+//     plain HTTP tool endpoints - currently Moonshot's
+//     /v1/tools/search and /v1/tools/fetch.  No model call is
+//     involved; the provider's configured base_url and api_key are
+//     reused.
+//   - Provider + model ({"provider": "anthropic", "model":
+//     "claude-haiku-4-5"}): the tool fires a one-shot request at that
+//     model with the provider's server-side web_search tool attached,
+//     and returns the model's synthesized answer.  This is the
+//     agentic_fetch backend shape (research in, synthesized answer
+//     out), supported for Anthropic models, OpenAI Responses-API
+//     models, and qwen models on DashScope (any provider whose
+//     base_url points at a dashscope endpoint; routed to DashScope's
+//     Responses API with its built-in web_search/web_extractor tools).
+type WebToolBackend struct {
+	Provider string `json:"provider" jsonschema:"description=Provider id from the providers section whose API hosts the web tool,example=kimi,example=anthropic"`
+	Model    string `json:"model,omitempty" jsonschema:"description=Model id on that provider. Set for provider-native server-side tools (one-shot model call); leave empty for plain HTTP tool endpoints like Moonshot's /tools/search and /tools/fetch.,example=claude-haiku-4-5"`
+	Endpoint string `json:"endpoint,omitempty" jsonschema:"description=Endpoint selector for providers with multiple plain-HTTP tool variants. For Moonshot web_search backends: 'search' (Web Search Basic, the default) or 'search_pro' (Web Search Pro: per-result content chunks with relevance scores).,example=search_pro"`
+}
+
 type Options struct {
 	ContextPaths         []string    `json:"context_paths,omitempty" jsonschema:"description=Paths to files containing context information for the AI,example=.cursorrules,example=CRUSH.md"`
 	GlobalContextPaths   []string    `json:"global_context_paths,omitempty" jsonschema:"description=Paths to files containing global context information for the AI,default=~/.config/crush/CRUSH.md,default=~/.config/AGENTS.md"`
@@ -604,6 +665,13 @@ type Options struct {
 	Debug                bool        `json:"debug,omitempty" jsonschema:"description=Enable debug logging,default=false"`
 	DebugLSP             bool        `json:"debug_lsp,omitempty" jsonschema:"description=Enable debug logging for LSP servers,default=false"`
 	DisableAutoSummarize bool        `json:"disable_auto_summarize,omitempty" jsonschema:"description=Disable automatic conversation summarization,default=false"`
+	// WebSearchBackend / WebFetchBackend route the corresponding
+	// built-in tools through a provider API instead of their local defaults.
+	WebSearchBackend *WebToolBackend `json:"web_search_backend,omitempty" jsonschema:"description=Optional provider-API backend for the web_search tool. Omit for Brave local search."`
+	WebFetchBackend  *WebToolBackend `json:"fetch_backend,omitempty" jsonschema:"description=Optional provider-API backend for the fetch tool. Omit for the local default (direct HTTP fetch)."`
+	// AgenticFetchBackend routes research to a provider API rather than a
+	// Crush-managed sub-agent.
+	AgenticFetchBackend *WebToolBackend `json:"agentic_fetch_backend,omitempty" jsonschema:"description=Optional provider-API backend for agentic_fetch. Omit for the local default (sub-agent dispatch)."`
 	// AutoSummarizeThreshold is the share of the context window, in
 	// percent, that may fill before the conversation is summarized. Unset
 	// keeps the built-in thresholds.
@@ -1583,6 +1651,7 @@ func allToolNames() []string {
 		"todos",
 		"view",
 		"write",
+		"web_search",
 		"list_mcp_resources",
 		"read_mcp_resource",
 	}

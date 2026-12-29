@@ -1368,6 +1368,19 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		allTools = append(allTools, agenticFetchTool)
 	}
 
+	// web_search uses Brave locally unless a provider-native backend is
+	// configured. A bad backend leaves Brave available.
+	if slices.Contains(agent.AllowedTools, tools.WebSearchToolName) {
+		searchFn, backendLabel := braveWebSearch(nil), "Brave"
+		if backend, err := c.webSearchBackend(); err != nil {
+			slog.Warn("web_search_backend misconfigured; using local search", "error", err)
+		} else if backend != nil {
+			searchFn = backend
+			backendLabel = c.cfg.Config().Options.WebSearchBackend.Provider
+		}
+		allTools = append(allTools, c.webSearchTool(searchFn, backendLabel))
+	}
+
 	logFile := filepath.Join(c.cfg.Config().Options.DataDirectory, "logs", "crush.log")
 
 	crushInfoSources := tools.CrushInfoSources{
@@ -1394,7 +1407,6 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		tools.NewEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 		tools.NewFindReplaceTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 		tools.NewJsonTool(c.permissions, c.cfg.WorkingDir()),
-		tools.NewFetchTool(c.permissions, c.cfg.WorkingDir(), nil),
 		tools.NewLsTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Tools.Ls),
 		tools.NewMktempTool(c.filetracker),
 		tools.NewSourcegraphTool(nil),
@@ -1408,6 +1420,21 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	// weight paid on every request for no capability.
 	if c.ledger != nil && c.observesMemory(isSubAgent) {
 		allTools = append(allTools, tools.NewRecallTool(c.ledger, c.messages))
+	}
+
+	{
+		fetchBackend := tools.FetchBackendFunc(nil)
+		fetchBackendLabel := ""
+		if backend, err := c.webFetchBackend(); err != nil {
+			slog.Warn("fetch_backend misconfigured; using direct fetch", "error", err)
+		} else if backend != nil {
+			fetchBackend = tools.FetchBackendFunc(backend)
+			fetchBackendLabel = c.cfg.Config().Options.WebFetchBackend.Provider + " /tools/fetch"
+		}
+		agenticFetchEnabled := slices.Contains(agent.AllowedTools, tools.AgenticFetchToolName)
+		allTools = append(allTools, tools.NewFetchToolWithBackend(c.permissions, c.cfg.WorkingDir(), nil, fetchBackend, fetchBackendLabel, agenticFetchEnabled))
+	}
+
 	// The powershell tool exists only where a PowerShell interpreter does:
 	// Windows hosts with pwsh or powershell on PATH. Everywhere else the
 	// model never sees it.

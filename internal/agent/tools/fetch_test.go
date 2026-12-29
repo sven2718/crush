@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,11 +17,16 @@ import (
 
 func runFetchTool(t *testing.T, client *http.Client, url string) (fantasy.ToolResponse, error) {
 	t.Helper()
+	return runFetchToolWithFormat(t, client, url, "text")
+}
+
+func runFetchToolWithFormat(t *testing.T, client *http.Client, url, format string) (fantasy.ToolResponse, error) {
+	t.Helper()
 
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
 	tool := NewFetchTool(&mockPermissionService{}, t.TempDir(), client)
 
-	input, err := json.Marshal(FetchParams{URL: url, Format: "text"})
+	input, err := json.Marshal(FetchParams{URL: url, Format: format})
 	require.NoError(t, err)
 
 	return tool.Run(ctx, fantasy.ToolCall{
@@ -79,7 +85,24 @@ func TestFetchToolReportsStatusCodesAsToolErrors(t *testing.T) {
 	resp, err := runFetchTool(t, server.Client(), server.URL)
 	require.NoError(t, err)
 	require.True(t, resp.IsError)
-	require.Contains(t, resp.Content, "Request failed with status code: 404 Not Found")
+	require.Contains(t, resp.Content, "request failed with status code: 404 Not Found")
+}
+
+func TestFetchToolExtractsContentBeyondLargeNavigation(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte("<html><body><nav>" + strings.Repeat("documentation navigation ", 6000) + "</nav><main><h1>API Reference</h1><p>The actual documentation.</p></main></body></html>"))
+	}))
+	defer server.Close()
+
+	resp, err := runFetchToolWithFormat(t, server.Client(), server.URL, "markdown")
+	require.NoError(t, err)
+	require.False(t, resp.IsError)
+	require.Contains(t, resp.Content, "API Reference")
+	require.Contains(t, resp.Content, "The actual documentation.")
+	require.NotContains(t, resp.Content, "documentation navigation")
 }
 
 func TestFetchToolReturnsContent(t *testing.T) {

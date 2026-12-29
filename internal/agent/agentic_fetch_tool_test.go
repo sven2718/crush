@@ -38,32 +38,17 @@ func TestOnlyAllowedToolsHidesFetchSubagentTools(t *testing.T) {
 	require.Equal(t, []string{"grep"}, names)
 }
 
-func TestAgenticFetchPromptNamesOnlyGivenReadTools(t *testing.T) {
+func TestAgenticFetchPromptUsesAvailableReaders(t *testing.T) {
 	t.Parallel()
-
 	env := testEnv(t)
 	cfg, err := config.Init(t.Context(), env.workingDir, "", false)
 	require.NoError(t, err)
-
-	build := func(names ...string) string {
-		p, err := prompt.NewPrompt("agentic_fetch", string(agenticFetchPromptTmpl), prompt.WithToolNames(names))
-		require.NoError(t, err)
-		out, err := p.Build(t.Context(), "mock", "mock-model", cfg)
-		require.NoError(t, err)
-		return out
-	}
-
-	require.Contains(t, build("web_fetch", "view", "grep"), "use the grep and view tools")
-	require.Contains(t, build("web_fetch", "view"), "use the view tool")
-	grepOnly := build("web_fetch", "grep")
-	require.NotContains(t, grepOnly, "use the grep")
-	require.NotContains(t, grepOnly, "save it to a file")
-	require.Contains(t, grepOnly, "Analyze the content provided inline")
-	require.Contains(t, grepOnly, "truncated if large")
-	none := build("web_fetch")
-	require.NotContains(t, none, "use the grep")
-	require.NotContains(t, none, "use the view")
-	require.Contains(t, none, "Analyze the content provided inline")
+	p, err := prompt.NewPrompt("agentic_fetch", string(agenticFetchPromptTmpl), prompt.WithToolNames([]string{"view", "grep"}))
+	require.NoError(t, err)
+	out, err := p.Build(t.Context(), "mock", "mock-model", cfg)
+	require.NoError(t, err)
+	require.Contains(t, out, "view / grep / glob")
+	require.Contains(t, out, "PDF text is auto-extracted")
 }
 
 func TestFetchSubagentWebFetchFollowsAllowedReaders(t *testing.T) {
@@ -174,7 +159,9 @@ func TestAgenticFetchKeepsDirectoryWhileInBackground(t *testing.T) {
 	receive(t, requested, "the subagent's request")
 
 	dirs := func() []string {
-		found, err := filepath.Glob(filepath.Join(c.cfg.Config().Options.DataDirectory, "crush-fetch-*"))
+		root, err := tools.ScratchRoot()
+		require.NoError(t, err)
+		found, err := filepath.Glob(filepath.Join(root, "crush-fetch-*"))
 		require.NoError(t, err)
 		return found
 	}

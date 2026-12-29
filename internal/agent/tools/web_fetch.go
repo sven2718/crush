@@ -53,7 +53,28 @@ func NewWebFetchTool(workingDir string, client *http.Client, readers []string) f
 				return fantasy.NewTextErrorResponse("url is required"), nil
 			}
 
-			content, err := FetchURLAndConvert(ctx, client, params.URL)
+			body, contentType, err := FetchURLRaw(ctx, client, params.URL)
+			if err != nil {
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to fetch URL: %s", err)), nil
+			}
+
+			// PDFs used to die here on the UTF-8 check - exactly where
+			// fund documents, reports, and statements always live.  Save
+			// the PDF and its extracted text to files the agent can view
+			// and grep.
+			if IsPDF(contentType, body) {
+				pdfPath, txtPath, pdfErr := SaveFetchedPDF(workingDir, body)
+				if pdfErr != nil {
+					return fantasy.NewTextResponse(fmt.Sprintf(
+						"Fetched PDF from %s (%d bytes), but automatic text extraction failed: %v\n\nThe raw PDF was saved to: %s\nTry the view tool on it anyway; if it remains unreadable, report that plainly in your answer rather than re-fetching.",
+						params.URL, len(body), pdfErr, pdfPath)), nil
+				}
+				return fantasy.NewTextResponse(fmt.Sprintf(
+					"Fetched PDF from %s (%d bytes).\n\nPDF saved to: %s\nExtracted text saved to: %s\n\nUse the view tool on the .pdf (text is extracted automatically) or grep/view the .txt file.",
+					params.URL, len(body), pdfPath, txtPath)), nil
+			}
+
+			content, err := ConvertFetchedBody(body, contentType)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to fetch URL: %s", err)), nil
 			}

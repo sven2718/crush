@@ -121,12 +121,19 @@ var ghAvailable = func() bool {
 	return err == nil
 }()
 
+// GhAvailable reports whether the `gh` CLI is available on PATH; tool
+// descriptions outside this package use it to mention `gh` shortcuts.
+func GhAvailable() bool {
+	return ghAvailable
+}
+
 // toolDescriptionData is the common data structure for tool description templates.
 type toolDescriptionData struct {
 	GhAvailable bool
 }
 
-// renderToolDescription renders a tool description template with the given data.
+// renderToolDescription renders a tool description template with the default
+// shared data (e.g., GhAvailable).
 func renderToolDescription(tmpl *template.Template) string {
 	data := toolDescriptionData{
 		GhAvailable: ghAvailable,
@@ -138,7 +145,7 @@ func renderToolDescription(tmpl *template.Template) string {
 	return out.String()
 }
 
-// renderTemplate renders a Go template with the given data.
+// renderTemplate renders a Go template with caller-supplied data.
 func renderTemplate(tmpl *template.Template, data any) string {
 	var out bytes.Buffer
 	if err := tmpl.Execute(&out, data); err != nil {

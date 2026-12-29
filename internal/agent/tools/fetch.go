@@ -1,12 +1,10 @@
 package tools
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	_ "embed"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,7 +13,6 @@ import (
 	"unicode/utf8"
 
 	"charm.land/fantasy"
-	md "github.com/JohannesKaufmann/html-to-markdown"
 	"github.com/PuerkitoBio/goquery"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -38,13 +35,29 @@ var fetchDescriptionTpl = template.Must(
 type fetchDescriptionData struct {
 	GhAvailable    bool
 	MaxFetchSizeKB int
+	Backend        string
+	// AgenticFetch reports whether the agentic_fetch tool is enabled
+	// in this session; the local-mode description only cross-references
+	// tools that actually exist.
+	AgenticFetch bool
 }
 
-func fetchDescription() string {
+func fetchDescription(backendLabel string, agenticFetchEnabled bool) string {
 	return renderTemplate(fetchDescriptionTpl, fetchDescriptionData{
 		GhAvailable:    ghAvailable,
 		MaxFetchSizeKB: MaxFetchSize / 1024,
+		Backend:        backendLabel,
+		AgenticFetch:   agenticFetchEnabled,
 	})
+}
+
+// FetchBackendFunc fetches a URL through a provider-API backend
+// (e.g. Moonshot's /v1/tools/fetch) and returns the page as markdown.
+// See coordinator.webFetchBackend for the available implementations.
+type FetchBackendFunc func(ctx context.Context, url string) (markdown string, err error)
+
+func NewFetchTool(permissions permission.Service, workingDir string, client *http.Client) fantasy.AgentTool {
+	return NewFetchToolWithBackend(permissions, workingDir, client, nil, "", true)
 }
 
 // fetchClients returns the clients for reading a page and for saving a file.
@@ -57,13 +70,22 @@ func fetchClients(client *http.Client) (page, save *http.Client) {
 	return DefaultHTTPClient(30 * time.Second), DefaultHTTPClient(maxDownloadTimeout * time.Second)
 }
 
-func NewFetchTool(permissions permission.Service, workingDir string, client *http.Client) fantasy.AgentTool {
+// NewFetchToolWithBackend is NewFetchTool with an optional provider-API
+// backend. When backend is non-nil the tool registers a slimmer parameter set
+// (no format - the backend decides the extraction) and returns the backend's
+// markdown; backendLabel names the backend in the tool description, e.g.
+// "kimi /tools/fetch". agenticFetchEnabled controls whether the local-mode
+// description cross-references agentic_fetch.
+func NewFetchToolWithBackend(permissions permission.Service, workingDir string, client *http.Client, backend FetchBackendFunc, backendLabel string, agenticFetchEnabled bool) fantasy.AgentTool {
+	if backend != nil {
+		return newBackendFetchTool(permissions, workingDir, backend, backendLabel, agenticFetchEnabled)
+	}
 	client, saveClient := fetchClients(client)
 	root := fsext.NewRoot(workingDir)
 
 	return fantasy.NewParallelAgentTool(
 		FetchToolName,
-		fetchDescription(),
+		fetchDescription("", agenticFetchEnabled),
 		func(ctx context.Context, params FetchParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.URL == "" {
 				return fantasy.NewTextErrorResponse("URL parameter is required"), nil
@@ -123,44 +145,15 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 				defer cancel()
 			}
 
-			req, err := http.NewRequestWithContext(requestCtx, "GET", params.URL, nil)
-			if err != nil {
-				return fantasy.NewTextErrorResponse("Failed to create request: " + err.Error()), nil
-			}
-
-			req.Header.Set("User-Agent", "crush/1.0")
-
-			resp, err := client.Do(req)
+			body, contentType, err := FetchURLRaw(requestCtx, client, params.URL)
 			if err != nil {
 				return fantasy.NewTextErrorResponse("Failed to fetch URL: " + err.Error()), nil
 			}
-			defer resp.Body.Close()
 
-			if resp.StatusCode != http.StatusOK {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf(
-					"Request failed with status code: %d %s",
-					resp.StatusCode,
-					http.StatusText(resp.StatusCode),
-				)), nil
-			}
-
-			// Read past the limit so a secret straddling it is whole when
-			// secrets are hidden, and the cut below lands on hidden text.
-			body, err := io.ReadAll(io.LimitReader(resp.Body, MaxFetchSize+fetchSlack))
-			if err != nil {
-				return fantasy.NewTextErrorResponse("Failed to read response body: " + err.Error()), nil
-			}
-			if len(body) == MaxFetchSize+fetchSlack {
-				body = body[:tokenBoundary(body)]
-			}
-
-			content := string(body)
-
-			validUTF8 := utf8.ValidString(content)
-			if !validUTF8 {
+			if !utf8.Valid(body) {
 				return fantasy.NewTextErrorResponse("Response content is not valid UTF-8"), nil
 			}
-			contentType := resp.Header.Get("Content-Type")
+			content := string(body)
 
 			switch format {
 			case "text":
@@ -173,14 +166,10 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 				}
 
 			case "markdown":
-				if strings.Contains(contentType, "text/html") {
-					markdown, err := convertHTMLToMarkdown(content)
-					if err != nil {
-						return fantasy.NewTextErrorResponse("Failed to convert HTML to Markdown: " + err.Error()), nil
-					}
-					content = markdown
+				content, err = ConvertFetchedBody(body, contentType)
+				if err != nil {
+					return fantasy.NewTextErrorResponse("Failed to convert response: " + err.Error()), nil
 				}
-
 				content = "```\n" + content + "\n```"
 
 			case "html":
@@ -213,44 +202,85 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 	)
 }
 
+// newBackendFetchTool registers the fetch tool against a provider-API
+// backend.  The parameter set omits format - the backend decides the
+// extraction (always markdown) - because tool docs shouldn't
+// advertise knobs that do nothing in this session.
+func newBackendFetchTool(permissions permission.Service, workingDir string, backend FetchBackendFunc, backendLabel string, agenticFetchEnabled bool) fantasy.AgentTool {
+	return fantasy.NewParallelAgentTool(
+		FetchToolName,
+		fetchDescription(backendLabel, agenticFetchEnabled),
+		func(ctx context.Context, params FetchBackendParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+			if params.URL == "" {
+				return fantasy.NewTextErrorResponse("URL parameter is required"), nil
+			}
+			if !strings.HasPrefix(params.URL, "http://") && !strings.HasPrefix(params.URL, "https://") {
+				return fantasy.NewTextErrorResponse("URL must start with http:// or https://"), nil
+			}
+
+			sessionID := GetSessionFromContext(ctx)
+			if sessionID == "" {
+				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for fetch")
+			}
+
+			p, err := permissions.Request(
+				ctx,
+				permission.CreatePermissionRequest{
+					SessionID:   sessionID,
+					Path:        workingDir,
+					ToolCallID:  call.ID,
+					ToolName:    FetchToolName,
+					Action:      "fetch",
+					Description: fmt.Sprintf("Fetch content from URL: %s", params.URL),
+					Params:      FetchBackendPermissionsParams(params),
+				},
+			)
+			if err != nil {
+				return fantasy.ToolResponse{}, err
+			}
+			if !p {
+				return NewPermissionDeniedResponse(), nil
+			}
+
+			const maxFetchTimeoutSeconds = 120
+			requestCtx := ctx
+			if params.Timeout > 0 {
+				if params.Timeout > maxFetchTimeoutSeconds {
+					params.Timeout = maxFetchTimeoutSeconds
+				}
+				var cancel context.CancelFunc
+				requestCtx, cancel = context.WithTimeout(ctx, time.Duration(params.Timeout)*time.Second)
+				defer cancel()
+			}
+
+			content, err := backend(requestCtx, params.URL)
+			if err != nil {
+				return fantasy.NewTextErrorResponse("Fetch backend failed: " + err.Error()), nil
+			}
+			return fantasy.NewTextResponse(fenceAndTruncate(content)), nil
+		},
+	)
+}
+
+// fenceAndTruncate wraps backend markdown in a code fence and caps it
+// at MaxFetchSize, matching the local fetch tool's output shape.
+func fenceAndTruncate(content string) string {
+	content = "```\n" + content + "\n```"
+	if int64(len(content)) >= MaxFetchSize {
+		content = content[:MaxFetchSize]
+		content += fmt.Sprintf("\n\n[Content truncated to %d bytes]", MaxFetchSize)
+	}
+	return content
+}
+
 func extractTextFromHTML(html string) (string, error) {
-	doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(prepareHTMLForExtraction(html)))
 	if err != nil {
 		return "", err
 	}
 
-	text := doc.Find("body").Text()
-	text = strings.Join(strings.Fields(text), " ")
-
+	text := strings.Join(strings.Fields(doc.Text()), " ")
 	return text, nil
-}
-
-func convertHTMLToMarkdown(html string) (string, error) {
-	converter := md.NewConverter("", true, nil)
-
-	markdown, err := converter.ConvertString(html)
-	if err != nil {
-		return "", err
-	}
-
-	return markdown, nil
-}
-
-// fetchSlack is how far past MaxFetchSize a fetch reads, so a secret that
-// straddles the limit is read whole.
-const fetchSlack = 4 << 10
-
-// tokenBoundary returns where to cut b so it ends on an ASCII byte that
-// cannot be part of a token, dropping any token the read cut through.
-func tokenBoundary(b []byte) int {
-	return bytes.LastIndexFunc(b, func(r rune) bool {
-		return r < utf8.RuneSelf && !tokenByte(r)
-	}) + 1
-}
-
-// tokenByte reports whether r can appear in a key or token.
-func tokenByte(r rune) bool {
-	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_-+/=.~", r)
 }
 
 // URLOrigin returns a URL's scheme and host, which a session grant covers. A

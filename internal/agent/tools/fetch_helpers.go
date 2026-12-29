@@ -34,11 +34,13 @@ func TruncateUTF8(s string, maxBytes int) string {
 	return s[:cut]
 }
 
-// FetchURLAndConvert fetches a URL and converts HTML content to markdown.
-func FetchURLAndConvert(ctx context.Context, client *http.Client, url string) (string, error) {
+// FetchURLRaw fetches a URL and returns the raw body bytes and the
+// response's Content-Type. Callers branch on the content type themselves;
+// use FetchURLAndConvert when you just want markdown-ready text.
+func FetchURLRaw(ctx context.Context, client *http.Client, url string) ([]byte, string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return nil, "", fmt.Errorf("failed to create request: %w", err)
 	}
 
 	// Use realistic browser headers for better compatibility.
@@ -48,32 +50,35 @@ func FetchURLAndConvert(ctx context.Context, client *http.Client, url string) (s
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to fetch URL: %w", err)
+		return nil, "", fmt.Errorf("failed to fetch URL: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("request failed with status code: %d", resp.StatusCode)
+		return nil, "", fmt.Errorf("request failed with status code: %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 
 	maxSize := int64(5 * 1024 * 1024) // 5MB
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSize))
 	if err != nil {
-		return "", fmt.Errorf("failed to read response body: %w", err)
+		return nil, "", fmt.Errorf("failed to read response body: %w", err)
 	}
 
-	content := string(body)
+	return body, resp.Header.Get("Content-Type"), nil
+}
 
-	if !utf8.ValidString(content) {
+// ConvertFetchedBody validates a fetched body as UTF-8 and renders it for
+// model consumption: HTML becomes markdown, JSON gets pretty-printed,
+// everything else passes through verbatim.
+func ConvertFetchedBody(body []byte, contentType string) (string, error) {
+	if !utf8.Valid(body) {
 		return "", errors.New("response content is not valid UTF-8")
 	}
-
-	contentType := resp.Header.Get("Content-Type")
+	content := string(body)
 
 	// Convert HTML to markdown for better AI processing.
 	if strings.Contains(contentType, "text/html") {
-		// Remove noisy elements before conversion.
-		cleanedHTML := removeNoisyElements(content)
+		cleanedHTML := prepareHTMLForExtraction(content)
 		markdown, err := ConvertHTMLToMarkdown(cleanedHTML)
 		if err != nil {
 			return "", fmt.Errorf("failed to convert HTML to markdown: %w", err)
@@ -84,6 +89,61 @@ func FetchURLAndConvert(ctx context.Context, client *http.Client, url string) (s
 	}
 
 	return content, nil
+}
+
+// FetchURLAndConvert fetches a URL and converts HTML content to markdown.
+// Binary documents (PDFs) are the caller's problem - use FetchURLRaw and
+// branch on IsPDF if binary content is expected; this function errors on
+// non-UTF-8 bodies.
+func FetchURLAndConvert(ctx context.Context, client *http.Client, url string) (string, error) {
+	body, contentType, err := FetchURLRaw(ctx, client, url)
+	if err != nil {
+		return "", err
+	}
+	return ConvertFetchedBody(body, contentType)
+}
+
+// prepareHTMLForExtraction removes page chrome and, when the document offers
+// a semantic content container, discards everything outside it. Documentation
+// sites often put enough navigation before <main> to exhaust the output cap.
+func prepareHTMLForExtraction(htmlContent string) string {
+	return selectMainContent(removeNoisyElements(htmlContent))
+}
+
+// selectMainContent prefers the first <main>, then the first <article>.
+// Documents without either are returned unchanged.
+func selectMainContent(htmlContent string) string {
+	doc, err := html.Parse(strings.NewReader(htmlContent))
+	if err != nil {
+		return htmlContent
+	}
+
+	var findElement func(*html.Node, string) *html.Node
+	findElement = func(n *html.Node, tag string) *html.Node {
+		if n.Type == html.ElementNode && n.Data == tag {
+			return n
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if found := findElement(c, tag); found != nil {
+				return found
+			}
+		}
+		return nil
+	}
+
+	selected := findElement(doc, "main")
+	if selected == nil {
+		selected = findElement(doc, "article")
+	}
+	if selected == nil {
+		return htmlContent
+	}
+
+	var buf bytes.Buffer
+	if err := html.Render(&buf, selected); err != nil {
+		return htmlContent
+	}
+	return buf.String()
 }
 
 // removeNoisyElements removes script, style, nav, header, footer, and other
