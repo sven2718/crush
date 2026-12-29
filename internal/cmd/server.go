@@ -128,9 +128,9 @@ started this way does not reap itself or its workspaces when idle.
 		logFile := serverLogFile(hostURL)
 
 		if term.IsTerminal(os.Stderr.Fd()) {
-			crushlog.Setup(logFile, debug, os.Stderr)
+			crushlog.Setup(logFile, debug || cfg.Config().Options.Debug, os.Stderr)
 		} else {
-			crushlog.Setup(logFile, debug)
+			crushlog.Setup(logFile, debug || cfg.Config().Options.Debug)
 		}
 
 		var srv *server.Server

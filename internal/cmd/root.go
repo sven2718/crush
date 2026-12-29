@@ -561,7 +561,11 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 	}
 
 	logFile := filepath.Join(cfg.Options.DataDirectory, "logs", "crush.log")
-	crushlog.Setup(logFile, debug)
+	// Honor options.debug from the config as well as --debug.  Otherwise a
+	// config-only debug flag activates debug-only subsystems (notably the
+	// HTTP logging client in the agent providers) without enabling the log
+	// level that lets them emit anything.
+	crushlog.Setup(logFile, debug || cfg.Options.Debug)
 
 	// Discover skills once before app.New. Local mode hosts a single
 	// workspace per process, so WithGlobalMirror keeps the package
