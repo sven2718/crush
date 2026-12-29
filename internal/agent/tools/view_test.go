@@ -17,9 +17,8 @@ import (
 	"time"
 
 	"charm.land/fantasy"
-	"github.com/charmbracelet/crush/internal/filetracker"
+	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/permission"
-	"github.com/charmbracelet/crush/internal/permission/testutil"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/stretchr/testify/require"
@@ -86,34 +85,40 @@ func TestReadTextFileBoundaryCases(t *testing.T) {
 	}
 }
 
-func TestReadTextFileTruncatesLongLines(t *testing.T) {
+func TestReadTextFileReadsLongLines(t *testing.T) {
 	t.Parallel()
 
 	tmpDir := t.TempDir()
 	filePath := filepath.Join(tmpDir, "longline.txt")
 
-	longLine := strings.Repeat("a", MaxLineLength+10)
+	// With per-line truncation removed, long lines are read in full (up to the
+	// file size limit enforced by readTextFile's maxContentSize parameter).
+	longLine := strings.Repeat("a", 5000)
 	require.NoError(t, os.WriteFile(filePath, []byte(longLine), 0o644))
 
 	content, hasMore, err := readTextFile(t.Context(), filePath, filePath, 0, 1, 0)
 	require.NoError(t, err)
 	require.False(t, hasMore)
-	require.Equal(t, strings.Repeat("a", MaxLineLength)+"...", content)
+	require.Equal(t, longLine, content)
 }
 
-func TestReadTextFileLineExceeding1MB(t *testing.T) {
+func TestReadTextFileLineExceeding2MB(t *testing.T) {
 	t.Parallel()
 
 	tmpDir := t.TempDir()
 	filePath := filepath.Join(tmpDir, "huge_line.txt")
 
-	hugeLine := strings.Repeat("A", 2*1024*1024) // 2MB — exceeds bufio.Scanner max
+	// A line slightly larger than 2MB now hits the file size limit rather
+	// than being truncated per-line. The readTextFile function enforces
+	// maxContentSize which defaults to MaxViewSize (2MB) when called from
+	// the view tool.
+	hugeLine := strings.Repeat("A", 2*1024*1024+1024) // 2MB + 1KB
 	require.NoError(t, os.WriteFile(filePath, []byte(hugeLine), 0o644))
 
-	content, hasMore, err := readTextFile(t.Context(), filePath, filePath, 0, 1, 0)
-	require.NoError(t, err)
+	content, hasMore, err := readTextFile(t.Context(), filePath, filePath, 0, 1, MaxViewSize)
+	require.ErrorAs(t, err, &contentTooLargeError{})
+	require.Empty(t, content)
 	require.False(t, hasMore)
-	require.Equal(t, strings.Repeat("A", MaxLineLength)+"...", content)
 }
 
 func TestViewToolAllowsSmallSectionsOfLargeFiles(t *testing.T) {
@@ -124,7 +129,7 @@ func TestViewToolAllowsSmallSectionsOfLargeFiles(t *testing.T) {
 	lines := []string{strings.Repeat("a", MaxViewSize+1), "target line", "after target"}
 	require.NoError(t, os.WriteFile(filePath, []byte(strings.Join(lines, "\n")), 0o644))
 
-	tool := newViewToolForTest(workingDir)
+	tool := newViewToolForTest(t, workingDir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
 	resp := runViewTool(t, tool, ctx, ViewParams{
 		FilePath: filePath,
@@ -151,11 +156,11 @@ func TestViewToolBlocksOversizedReturnedSections(t *testing.T) {
 	filePath := filepath.Join(workingDir, "large-section.txt")
 	lines := make([]string, DefaultReadLimit)
 	for i := range lines {
-		lines[i] = strings.Repeat("a", MaxLineLength)
+		lines[i] = strings.Repeat("a", 2000)
 	}
 	require.NoError(t, os.WriteFile(filePath, []byte(strings.Join(lines, "\n")), 0o644))
 
-	tool := newViewToolForTest(workingDir)
+	tool := newViewToolForTest(t, workingDir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
 	resp := runViewTool(t, tool, ctx, ViewParams{
 		FilePath: filePath,
@@ -172,7 +177,7 @@ func TestViewToolBlocksOversizedImages(t *testing.T) {
 	filePath := filepath.Join(workingDir, "large.png")
 	require.NoError(t, os.WriteFile(filePath, []byte(strings.Repeat("a", MaxViewSize+1)), 0o644))
 
-	tool := newViewToolForTest(workingDir)
+	tool := newViewToolForTest(t, workingDir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
 	ctx = context.WithValue(ctx, SupportsImagesContextKey, true)
 	resp := runViewTool(t, tool, ctx, ViewParams{
@@ -207,7 +212,7 @@ func TestViewToolImageValidation(t *testing.T) {
 			filePath := filepath.Join(workingDir, "img.png")
 			require.NoError(t, os.WriteFile(filePath, tc.data, 0o644))
 
-			tool := newViewToolForTest(workingDir)
+			tool := newViewToolForTest(t, workingDir)
 			ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
 			ctx = context.WithValue(ctx, SupportsImagesContextKey, true)
 			resp := runViewTool(t, tool, ctx, ViewParams{FilePath: filePath})
@@ -231,7 +236,7 @@ func TestViewToolRefusesHugeImageDimensions(t *testing.T) {
 	filePath := filepath.Join(workingDir, "img.png")
 	require.NoError(t, os.WriteFile(filePath, pngHeader(100000, 100000), 0o644))
 
-	tool := newViewToolForTest(workingDir)
+	tool := newViewToolForTest(t, workingDir)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
 	ctx = context.WithValue(ctx, SupportsImagesContextKey, true)
 	resp := runViewTool(t, tool, ctx, ViewParams{FilePath: filePath})
@@ -261,18 +266,18 @@ func TestReadTextFileEnforcesMaxContentSize(t *testing.T) {
 	workingDir := t.TempDir()
 	filePath := filepath.Join(workingDir, "oversized.txt")
 	lines := []string{
-		strings.Repeat("a", MaxLineLength),
-		strings.Repeat("b", MaxLineLength),
+		strings.Repeat("a", 2000),
+		strings.Repeat("b", 2000),
 		"target line",
 	}
 	require.NoError(t, os.WriteFile(filePath, []byte(strings.Join(lines, "\n")), 0o644))
 
-	content, hasMore, err := readTextFile(t.Context(), filePath, filePath, 0, len(lines), MaxLineLength)
+	content, hasMore, err := readTextFile(t.Context(), filePath, filePath, 0, len(lines), 2000)
 	require.ErrorAs(t, err, &contentTooLargeError{})
 	require.Empty(t, content)
 	require.False(t, hasMore)
 
-	content, hasMore, err = readTextFile(t.Context(), filePath, filePath, 2, 1, MaxLineLength)
+	content, hasMore, err = readTextFile(t.Context(), filePath, filePath, 2, 1, 2000)
 	require.NoError(t, err)
 	require.Equal(t, "target line", content)
 	require.False(t, hasMore)
@@ -339,19 +344,83 @@ func (m *mockViewPermissionService) SubscribeModeChanges(ctx context.Context) <-
 
 type mockFileTracker struct{}
 
-func (m mockFileTracker) RecordRead(ctx context.Context, sessionID, path string) {}
+func (mockFileTracker) RecordRead(context.Context, string, string) {}
 
 func (m mockFileTracker) LastReadTime(ctx context.Context, sessionID, path string) time.Time {
 	return time.Time{}
 }
 
-func (m mockFileTracker) ListReadFiles(ctx context.Context, sessionID string) ([]string, error) {
-	return nil, nil
+func TestViewTool_AllowsFilesUpToNewMaxSize(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	filePath := filepath.Join(workingDir, "large.txt")
+	content := strings.Repeat("a", 150*1024)
+	require.NoError(t, os.WriteFile(filePath, []byte(content), 0o644))
+
+	tool := newViewToolForTest(t, workingDir)
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	resp := runViewTool(t, tool, ctx, ViewParams{FilePath: filePath, Limit: 1})
+
+	require.False(t, resp.IsError)
+	require.Contains(t, resp.Content, "<file>")
 }
 
-func newViewToolForTest(workingDir string) fantasy.AgentTool {
-	permissions := &testutil.MockPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
-	return NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir, 0)
+func TestViewTool_PrefersUserSkillForSkillURI(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	skillsDir := filepath.Join(workingDir, ".agents", "skills")
+	skillDir := filepath.Join(skillsDir, "crush-config")
+	require.NoError(t, os.MkdirAll(skillDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(`---
+name: crush-config
+description: User override for crush-config.
+---
+
+# User Override
+
+This should win over the embedded builtin.
+`), 0o644))
+
+	tool := newViewToolForTest(t, workingDir, skillsDir)
+	// Use a sub-agent-style session ID so the view tool still emits
+	// skill metadata - that's the path that exercises override
+	// resolution most fully.  Top-level views suppress the metadata
+	// by design (see the readBuiltinFile subtests above for both halves
+	// of that asymmetry).
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "msg-1$$tool-1")
+	resp := runViewTool(t, tool, ctx, ViewParams{FilePath: "crush://skills/crush-config/SKILL.md"})
+
+	require.False(t, resp.IsError)
+	require.Contains(t, resp.Content, "User Override")
+	require.NotContains(t, resp.Content, "Crush Configuration")
+
+	var meta ViewResponseMetadata
+	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+	require.Equal(t, filepath.Join(skillDir, "SKILL.md"), meta.FilePath)
+	require.Equal(t, ViewResourceSkill, meta.ResourceType)
+	require.Equal(t, "crush-config", meta.ResourceName)
+}
+
+func newViewToolForTest(t *testing.T, workingDir string, skillsPaths ...string) fantasy.AgentTool {
+	t.Helper()
+
+	dbConn, err := db.Connect(context.Background(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, dbConn.Close())
+	})
+
+	queries := db.New(dbConn)
+	_, err = queries.CreateSession(context.Background(), db.CreateSessionParams{
+		ID:    "test-session",
+		Title: "Test Session",
+	})
+	require.NoError(t, err)
+
+	permissions := &mockViewPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
+	return NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir, 0, skillsPaths...)
 }
 
 func runViewTool(t *testing.T, tool fantasy.AgentTool, ctx context.Context, params ViewParams) fantasy.ToolResponse {
@@ -427,7 +496,7 @@ func TestReadBuiltinFile(t *testing.T) {
 func TestReadTextFileHidesSecretWindowHidesWithLineWhole(t *testing.T) {
 	t.Parallel()
 	password := strings.Repeat("Ab1(cD2)eF", 7000)
-	line := strings.Repeat("x", 1970) + `"password":"` + password + `"` + strings.Repeat("w", 150000) +
+	line := strings.Repeat("x", MaxLineLength-30) + `"password":"` + password + `"` + strings.Repeat("w", 150000) +
 		`"api_key":"` + strings.Repeat("Zq8wXk2p", 8300) + `"`
 	path := filepath.Join(t.TempDir(), "line")
 	require.NoError(t, os.WriteFile(path, []byte(line+"\n"), 0o600))
@@ -565,7 +634,7 @@ func TestViewReadsAndDescribesItsLimit(t *testing.T) {
 	}
 	require.NoError(t, os.WriteFile(filePath, []byte(b.String()), 0o644))
 
-	permissions := &testutil.MockPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
+	permissions := &mockViewPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
 	tool := NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir, 100)
 	info := tool.Info()
 	require.Contains(t, info.Description, "default 100,")
@@ -578,5 +647,5 @@ func TestViewReadsAndDescribesItsLimit(t *testing.T) {
 	require.Contains(t, resp.Content, "   100|line 100")
 	require.NotContains(t, resp.Content, "   101|")
 
-	require.Contains(t, newViewToolForTest(workingDir).Info().Description, fmt.Sprintf("default %d,", DefaultReadLimit))
+	require.Contains(t, newViewToolForTest(t, workingDir).Info().Description, fmt.Sprintf("default %d,", DefaultReadLimit))
 }

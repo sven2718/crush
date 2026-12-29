@@ -87,10 +87,31 @@ type ViewResponseMetadata struct {
 }
 
 const (
-	ViewToolName     = "view"
-	MaxViewSize      = 200 * 1024 // 200KB
-	DefaultReadLimit = 200
-	MaxLineLength    = 2000
+	ViewToolName = "view"
+	// MaxViewSize caps the bytes returned by a single view call to keep
+	// us from dumping a multi-MB blob into context unintentionally.
+	// readTextFile enforces this on the actual content section (after
+	// offset/limit are applied), so a giant file can still be sliced
+	// safely.  Skill files render unbounded (see readDiskSkillFile and
+	// the isSkillFile path).
+	//
+	// Fork divergence: upstream caps at 200KB; we run with 2MB because
+	// our usual model line-up is high-context, high-cost reasoning
+	// models where a 500KB-1MB generated file or NEWS_UPDATES.txt-scale
+	// doc read is a normal operation, and forcing the agent to re-slice
+	// burns a round-trip without saving meaningful budget.  This value
+	// is mirrored by message.MaxToolResultBytes (the agent-wide truncator
+	// in internal/message/content.go); keep them in sync if either moves
+	// or view's advertised contract starts silently lying again.
+	MaxViewSize      = 2 * 1024 * 1024 // 2MB
+	MaxLineLength    = MaxViewSize
+	DefaultReadLimit = 2000
+	// maxImageReadBytes caps how many bytes we'll slurp off disk for an
+	// image before the prepare pipeline runs. This is a memory-safety
+	// rail, not an API constraint -- prepareImageForModel shrinks the
+	// decoded image to fit MaxViewSize afterward, so source files well
+	// over MaxViewSize are fine.
+	maxImageReadBytes = 64 * 1024 * 1024
 )
 
 type contentTooLargeError struct {
@@ -152,9 +173,12 @@ func NewViewTool(
 					Description: "Read file outside working directory: " + realPath,
 					// The dialog shows FilePath, so name the file actually read, not a link to it.
 					Params: ViewPermissionsParams{
-						FilePath: realPath,
-						Offset:   params.Offset,
-						Limit:    params.Limit,
+						FilePath:          realPath,
+						Offset:            params.Offset,
+						Limit:             params.Limit,
+						ImageFormat:       params.ImageFormat,
+						ImageQuality:      params.ImageQuality,
+						ImageMaxDimension: params.ImageMaxDimension,
 					},
 				})
 				if err != nil {
