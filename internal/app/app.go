@@ -271,6 +271,12 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		app.cleanupFuncs,
 		func(context.Context) error { return db.Release(dataDir) },
 		func(ctx context.Context) error { return app.MCPManager.Close(ctx) },
+		// The mktemp tool creates a per-process scratch directory
+		// under os.TempDir() the first time it's called. Removing
+		// it here is best-effort: a missing root or a still-busy
+		// file just means the next process's startup sweep will
+		// pick it up.
+		func(context.Context) error { return tools.CleanupScratchDir() },
 	)
 
 	// TODO: remove the concept of agent config, most likely. A provider

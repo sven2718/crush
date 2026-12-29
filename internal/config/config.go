@@ -1577,6 +1577,7 @@ func allToolNames() []string {
 		"grep",
 		"json",
 		"ls",
+		"mktemp",
 		"question",
 		"sourcegraph",
 		"todos",
