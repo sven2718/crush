@@ -193,6 +193,17 @@ func (c *coordinator) sessionSelection(ctx context.Context, sessionID string) (s
 		return sel, true, nil
 	}
 
+	// Only the large-model pin is restored. Small-model selections remain
+	// session metadata for compatibility with existing databases.
+	if sess, err := c.sessions.Get(ctx, sessionID); err == nil {
+		if pinned, exists := sess.SelectedModels[config.SelectedModelTypeLarge]; exists && pinned.Model != "" {
+			c.sessionModelsMu.Lock()
+			c.setSessionModelLocked(sessionID, pinned)
+			c.sessionModelsMu.Unlock()
+			return pinned, true, nil
+		}
+	}
+
 	cfg := c.cfg.Config()
 	def, configured := cfg.Models[config.SelectedModelTypeLarge]
 	if !configured {
@@ -265,9 +276,23 @@ func (c *coordinator) SessionModel(ctx context.Context, sessionID string) (Model
 }
 
 // SetSessionModel implements Coordinator. The selection must build.
-func (c *coordinator) SetSessionModel(_ context.Context, sessionID string, sel config.SelectedModel) error {
+func (c *coordinator) SetSessionModel(ctx context.Context, sessionID string, sel config.SelectedModel) error {
 	if _, err := c.selectionModel(sel, false); err != nil {
 		return err
+	}
+	sess, err := c.sessions.Get(ctx, sessionID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		models := make(map[config.SelectedModelType]config.SelectedModel, len(sess.SelectedModels)+1)
+		for slot, selected := range sess.SelectedModels {
+			models[slot] = selected
+		}
+		models[config.SelectedModelTypeLarge] = sel
+		if err := c.sessions.SaveSelectedModels(ctx, sessionID, models); err != nil {
+			return err
+		}
 	}
 	c.sessionModelsMu.Lock()
 	c.setSessionModelLocked(sessionID, sel)

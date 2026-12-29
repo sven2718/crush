@@ -569,11 +569,8 @@ type UI struct {
 	agentBusyCache    ttlCache
 	permModeCache     modeTTLCache
 	busyFetchInFlight bool
-	// agentReady / agentModel memoize the coordinator readiness and
-	// selected model (AgentIsReady/AgentModel are synchronous HTTP GETs in
-	// client/server mode, and modelInfo renders them every frame). Seeded
-	// once at construction and refreshed by the same off-thread probe as
-	// agentBusyCache.
+	// agentReady / agentModel memoize the coordinator readiness and selected
+	// model, refreshed by the same off-thread probe as agentBusyCache.
 	agentReady bool
 	agentModel workspace.AgentModel
 	// busyFetchGen is bumped by every busy/permission state transition;
@@ -1191,8 +1188,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 	case agentModelChangedMsg:
-		// The coordinator model changed (selection, thinking, reasoning):
-		// re-fetch the memoized ready/model state off-thread.
 		m.invalidateBusyCaches()
 		m.invalidateSkillItems()
 		if cmd := m.dispatchBusyRefresh(); cmd != nil {
@@ -2990,6 +2985,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			}
 			return "Thinking mode disabled"
 		}))
+		if cmd := m.pinActiveSessionModels(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionToggleTransparentBackground:
 		// Flip what is on screen, which a host theme may have overridden,
@@ -3256,6 +3254,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			model.ReasoningEffort = msg.Effort
 			return "Reasoning effort set to " + msg.Effort
 		}))
+		if cmd := m.pinActiveSessionModels(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 		m.dialog.CloseDialog(dialog.ReasoningID)
 	case dialog.ActionPermissionResponse:
 		m.dialog.CloseDialog(dialog.PermissionsID)
@@ -3470,6 +3471,15 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 		return util.ReportError(errors.New("configuration not found"))
 	}
 
+	// Hydrate the freshly-picked SelectedModel with provider/model defaults
+	// and any config-level `model_overrides` entry. The /model dialog only
+	// carries {Provider, Model}; without this step, overrides would only
+	// apply at startup (configureSelectedModels) and be bypassed on every
+	// manual switch.
+	if catModel := cfg.GetModel(msg.Model.Provider, msg.Model.Model); catModel != nil {
+		msg.Model = cfg.DefaultSelectedModel(msg.Model.Provider, catModel)
+	}
+
 	var (
 		providerID   = msg.Model.Provider
 		isCopilot    = providerID == string(catwalk.InferenceProviderCopilot)
@@ -3599,6 +3609,14 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 				cmds = append(cmds, util.ReportError(err))
 			}
 		}
+		// Pin the new selection to the active session so reloading
+		// it later restores this exact model rather than whatever
+		// the global default has drifted to.  Runs after the small-
+		// model fallback above so both slots are captured if both
+		// were just updated.
+		if cmd := m.pinActiveSessionModels(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	}
 
 	note := m.nextMessageNote()
@@ -3641,6 +3659,30 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 	}
 
 	return tea.Batch(cmds...)
+}
+
+// pinActiveSessionModels records the active large model before a task starts,
+// so returning to the session does not silently follow a later global default.
+func (m *UI) pinActiveSessionModels() tea.Cmd {
+	if m.session == nil || m.session.ID == "" {
+		return nil
+	}
+	sessionID := m.session.ID
+	cfg := m.com.Config()
+	if cfg == nil {
+		return nil
+	}
+	selected, ok := cfg.Models[config.SelectedModelTypeLarge]
+	if !ok {
+		return nil
+	}
+	return func() tea.Msg {
+		if err := m.com.Workspace.SetSessionModel(context.Background(), sessionID, selected); err != nil {
+			slog.Error("Failed to pin session model", "session_id", sessionID, "error", err)
+			return util.ReportError(err)
+		}
+		return nil
+	}
 }
 
 func (m *UI) openAuthenticationDialog(provider catwalk.Provider, model config.SelectedModel, modelType config.SelectedModelType) tea.Cmd {
@@ -6462,8 +6504,12 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 		return nil
 	})
 
-	// sessionID is captured above, before the commands below run, so it
-	// cannot race the main goroutine updating m.session.
+	// Preserve the full model configuration used for this turn, including
+	// reasoning effort, so reopening the session restores the same setup.
+	if pinCmd := m.pinActiveSessionModels(); pinCmd != nil {
+		cmds = append(cmds, pinCmd)
+	}
+
 	// Optimistically mark the agent busy: the prompt we are about to submit
 	// either starts a run or is enqueued behind one. This keeps esc pressed
 	// right after enter routing to cancelAgent instead of reading a stale
