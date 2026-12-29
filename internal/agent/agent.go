@@ -929,7 +929,9 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	foreignMCP := a.foreignMCPServers(call.SessionID)
 	agentTools := withoutMCPServers(filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()), foreignMCP)
 	largeModel := call.Model
-	systemPrompt := withSessionPrompt(a.systemPrompt.Get(), sc)
+	modelConfig := modelConfigFingerprint(largeModel)
+	defer func() { a.captureTurnContext(ctx, call.SessionID, modelConfig) }()
+	systemPrompt := withSessionPrompt(cmp.Or(call.systemPrompt, a.systemPrompt.Get()), sc)
 	promptPrefix := largeModel.SystemPromptPrefix
 	var cacheWarmEvery time.Duration
 	var spillDir string
@@ -993,9 +995,21 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	// Add the user message to the session. The context sent ahead of the
 	// prompt is stored with it so later requests replay the same text.
 	modelContext := hostContextPrompt(call.HostContext) + notesPrompt(a.takeNotes(call.SessionID))
-	_, err = a.createUserMessage(ctx, call, modelContext)
-	if err != nil {
-		return turnOutcome{err: err}
+	contextChanges := turnContextChanges(currentSession, modelConfig, a.currentGitStatus(ctx, currentSession.LastGitStatus), a.modelDisplayName(largeModel.ModelCfg))
+	modelContext += turnContextChangesText(contextChanges)
+	for _, notice := range contextChanges {
+		if _, err := a.messages.Create(ctx, call.SessionID, message.CreateMessageParams{
+			Role:  message.System,
+			Parts: []message.ContentPart{message.TextContent{Text: notice}},
+		}); err != nil {
+			slog.Warn("Failed to record turn context change", "session_id", call.SessionID, "error", err)
+		}
+	}
+	if !call.Resume {
+		_, err = a.createUserMessage(ctx, call, modelContext)
+		if err != nil {
+			return turnOutcome{err: err}
+		}
 	}
 
 	ctx = context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
