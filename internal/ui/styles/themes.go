@@ -63,6 +63,7 @@ func charmtoneOpts() quickStyleOpts {
 		fgMoreSubtle: tone.Squid,
 		fgSubtle:     tone.Smoke,
 		fgMostSubtle: tone.Oyster,
+		fgQuiet:      tone.Steam,
 
 		onPrimary: tone.Butter,
 
@@ -158,6 +159,8 @@ func charmtoneOverrides(s Styles) Styles {
 		chroma.NameClass.Color = hex(tone.Salt)
 		chroma.LiteralString.Color = hex(tone.Cumin)
 	}
+	// Match xterm color 146 even on truecolor terminals.
+	s.Markdown.Document.Color = new("#afafd7")
 	s.Markdown.Link.Color = hex(tone.Zinc)
 	s.Markdown.Image.Color = hex(tone.Cheeky)
 

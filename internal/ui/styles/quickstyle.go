@@ -35,6 +35,11 @@ type quickStyleOpts struct {
 	fgMoreSubtle color.Color
 	fgMostSubtle color.Color
 
+	// Secondary UI text that still carries real information - thinking
+	// bodies, tool output, tool params, truncation and duration footers:
+	// one step below the message body, but still readable at a glance.
+	fgQuiet color.Color
+
 	// Contrast pairings: foregrounds designed to sit on top of a
 	// matching background role.
 	onPrimary color.Color // foreground on primary backgrounds.
@@ -241,6 +246,7 @@ func quickStyle(o quickStyleOpts) Styles {
 		base   = lipgloss.NewStyle().Foreground(o.fgBase)
 		muted  = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 		subtle = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+		quiet  = lipgloss.NewStyle().Foreground(o.fgQuiet)
 		s      Styles
 	)
 
@@ -525,12 +531,11 @@ func quickStyle(o quickStyleOpts) Styles {
 		},
 	}
 
-	// PlanMarkdown keeps the rich markdown colors for the plan card. H2–H5 in
-	// s.Markdown only set Prefix and rely on glamour inheriting Color/Bold
-	// from the base Heading style; copy them explicitly so section headings
-	// stand out inside the card.
 	planMD := s.Markdown
-	headingColor := hex(o.info)
+	var headingColor *string
+	if o.info != nil {
+		headingColor = hex(o.info)
+	}
 	headingBold := new(true)
 	for _, h := range []*ansi.StyleBlock{&planMD.H2, &planMD.H3, &planMD.H4, &planMD.H5} {
 		if h.Color == nil {
@@ -540,22 +545,26 @@ func quickStyle(o quickStyleOpts) Styles {
 			h.Bold = headingBold
 		}
 	}
-	// Replace raw markdown prefixes ("## ", "### ", …) with clean indentation so
-	// the plan card doesn't show literal ## / ### characters. H1 keeps its own
-	// distinct box styling; H2 gets no prefix (top-level sections stand on their
-	// own with bold+color); H3–H5 use increasing indentation for hierarchy.
 	planMD.H2.Prefix = ""
 	planMD.H3.Prefix = "  "
 	planMD.H4.Prefix = "    "
 	planMD.H5.Prefix = "      "
-	planMD.Code.Color = hex(o.destructive)
+	if o.destructive != nil {
+		planMD.Code.Color = hex(o.destructive)
+	}
 	planMD.Code.Bold = new(true)
-	planMD.CodeBlock.Color = hex(o.fgBase)
+	if o.fgBase != nil {
+		planMD.CodeBlock.Color = hex(o.fgBase)
+	}
 	s.PlanMarkdown = planMD
 
-	// QuietMarkdown style - muted colors on subtle background for thinking content.
-	plainBg := hex(o.bgLeastVisible)
-	plainFg := hex(o.fgMoreSubtle)
+	var plainBg, plainFg *string
+	if o.bgLeastVisible != nil {
+		plainBg = hex(o.bgLeastVisible)
+	}
+	if o.fgQuiet != nil {
+		plainFg = hex(o.fgQuiet)
+	}
 	s.QuietMarkdown = ansi.StyleConfig{
 		Document: ansi.StyleBlock{
 			StylePrimitive: ansi.StylePrimitive{
@@ -828,15 +837,15 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Tool.NameNormal = base.Foreground(o.info)
 	s.Tool.NameNested = base.Foreground(o.info)
 
-	s.Tool.ParamMain = subtle
-	s.Tool.ParamKey = subtle
+	s.Tool.ParamMain = quiet
+	s.Tool.ParamKey = quiet
 	s.Tool.Description = base
 
 	// Content rendering - prepared styles that accept width parameter
-	s.Tool.ContentLine = muted.Background(o.bgLeastVisible)
-	s.Tool.ContentTruncation = muted.Background(o.bgLeastVisible)
+	s.Tool.ContentLine = quiet.Background(o.bgLeastVisible)
+	s.Tool.ContentTruncation = quiet.Background(o.bgLeastVisible)
 	s.Tool.ContentCodeLine = base.Background(o.bgBase).PaddingLeft(2)
-	s.Tool.ContentCodeTruncation = muted.Background(o.bgBase).PaddingLeft(2)
+	s.Tool.ContentCodeTruncation = quiet.Background(o.bgBase).PaddingLeft(2)
 	s.Tool.ContentCodeBg = o.bgBase
 	s.Tool.Body = base.PaddingLeft(2)
 
@@ -855,7 +864,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Tool.WarnMessage = base.Foreground(o.fgSubtle)
 
 	// Diff and multi-edit styles
-	s.Tool.DiffTruncation = muted.Background(o.bgLeastVisible).PaddingLeft(2)
+	s.Tool.DiffTruncation = quiet.Background(o.bgLeastVisible).PaddingLeft(2)
 	s.Tool.NoteTag = base.Padding(0, 1).Background(o.info).Foreground(o.onPrimary)
 	s.Tool.NoteMessage = base.Foreground(o.fgSubtle)
 
@@ -922,10 +931,10 @@ func quickStyle(o quickStyleOpts) Styles {
 	// Tool-call action verbs and result-list styling.
 	s.Tool.ActionCreate = lipgloss.NewStyle().Foreground(o.successMoreSubtle)
 	s.Tool.ActionDestroy = lipgloss.NewStyle().Foreground(o.destructive)
-	s.Tool.ResultEmpty = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
-	s.Tool.ResultTruncation = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	s.Tool.ResultEmpty = quiet
+	s.Tool.ResultTruncation = quiet
 	s.Tool.ResultItemName = lipgloss.NewStyle().Foreground(o.fgBase)
-	s.Tool.ResultItemDesc = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	s.Tool.ResultItemDesc = quiet
 
 	// Buttons
 	s.Button.Focused = lipgloss.NewStyle().Foreground(o.onPrimary).Background(o.button)
@@ -1132,7 +1141,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Messages.ShellCommand = base.Foreground(o.fgBase)
 	s.Messages.ShellOutput = lipgloss.NewStyle().Foreground(o.fgSubtle)
 	s.Messages.ShellExitCode = lipgloss.NewStyle().Foreground(o.destructive)
-	s.Messages.ShellTruncation = muted
+	s.Messages.ShellTruncation = quiet
 
 	s.Messages.SectionHeader = base.PaddingLeft(2)
 	s.Messages.AssistantInfoIcon = subtle
@@ -1167,9 +1176,9 @@ func quickStyle(o quickStyleOpts) Styles {
 
 	// Thinking section styles
 	s.Messages.ThinkingBox = subtle.Background(o.bgLeastVisible)
-	s.Messages.ThinkingTruncationHint = muted
-	s.Messages.ThinkingFooterTitle = subtle
-	s.Messages.ThinkingFooterDuration = subtle
+	s.Messages.ThinkingTruncationHint = quiet
+	s.Messages.ThinkingFooterTitle = quiet
+	s.Messages.ThinkingFooterDuration = quiet
 
 	// Text selection.
 	s.TextSelection = lipgloss.NewStyle().Foreground(o.onPrimary).Background(o.primary)

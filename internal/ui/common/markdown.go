@@ -168,7 +168,7 @@ func MarkdownRenderer(sty *styles.Styles, width int) *glamour.TermRenderer {
 }
 
 // UserMarkdownRenderer returns a glamour [glamour.TermRenderer] configured like
-// [MarkdownRenderer] but with single line breaks preserved. Renderers are
+// [MarkdownRenderer] but with editor text color and single line breaks preserved. Renderers are
 // memoized per width and shared across callers; call
 // InvalidateMarkdownRendererCache when the active styles change. Same
 // concurrency contract as [MarkdownRenderer]: serialize via
@@ -190,7 +190,7 @@ func UserMarkdownRenderer(sty *styles.Styles, width int) *glamour.TermRenderer {
 		return r
 	}
 	r, _ := glamour.NewTermRenderer(
-		glamour.WithStyles(codeBlockConfig(sty.Markdown)),
+		glamour.WithStyles(codeBlockConfig(sty.UserMarkdown())),
 		glamour.WithWordWrap(width),
 		glamour.WithChromaFormatter(formatterName),
 		glamour.WithPreservedNewLines(),

@@ -849,6 +849,13 @@ func cloneStyleConfig(src ansi.StyleConfig) ansi.StyleConfig {
 	return dst
 }
 
+// UserMarkdown keeps submitted prompts as bright as the text in the editor.
+func (s *Styles) UserMarkdown() ansi.StyleConfig {
+	md := s.Markdown
+	md.Document.Color = hex(s.Editor.Textarea.Focused.Text.GetForeground())
+	return md
+}
+
 // hex returns a pointer to the "#rrggbb" representation of c. It's used to
 // satisfy glamour's string-pointer API when configuring markdown colors
 // from the theme palette.
