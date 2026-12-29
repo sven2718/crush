@@ -22,6 +22,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/archive"
 	"github.com/charmbracelet/crush/internal/clipboard"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/db"
@@ -103,6 +104,15 @@ type App struct {
 	// hostsTUI is set once a TUI in this process subscribes; its terminals
 	// are then all this process's.
 	hostsTUI atomic.Bool
+
+	// archiver passively replicates session state to a sibling git
+	// working tree.  Stored as a field (rather than wired through
+	// cleanupFuncs) because its shutdown must happen synchronously
+	// before conn.Close — the final-flush path issues DB reads, and
+	// concurrent cleanups would otherwise close the connection out
+	// from under it.  nil when the archive is disabled (no
+	// `archive_remote` configured).
+	archiver *archive.Archiver
 
 	// global context and cleanup functions
 	globalCtx          context.Context
@@ -288,6 +298,14 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	}
 
 	go app.LSPManager.TrackConfigured(ctx)
+
+	// Passive session archive. Enabled by setting archive_remote; the
+	// archiver replicates session/message snapshots into its own git repo.
+	if a := archive.New(cfg.Options.DataDirectory, store.WorkingDir(), cfg.Options.ArchiveRemotes, sessions, messages,
+		func(m archive.StatusMsg) { app.SendEvent(m) }); a != nil {
+		a.Start(ctx)
+		app.archiver = a
+	}
 
 	return app
 }
@@ -1042,6 +1060,21 @@ func (app *App) Shutdown() {
 		coord.CancelAll()
 	}
 	app.fireSessionEnd()
+
+	// Stop the session archiver synchronously before any concurrent
+	// cleanup runs.  The archiver's final-flush path issues DB
+	// reads via writeSession, so it MUST complete before
+	// conn.Close (which is registered in cleanupFuncs and would
+	// otherwise race).  Bound by the same 5 s budget the cleanup
+	// phase enforces; a timeout here just means the next run will
+	// pick up whatever didn't make it out the door.
+	if app.archiver != nil {
+		archiveCtx, archiveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := app.archiver.Stop(archiveCtx); err != nil {
+			slog.Warn("Archive shutdown timed out", "error", err)
+		}
+		archiveCancel()
+	}
 
 	// Shared shutdown context for all timeout-bounded cleanup.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

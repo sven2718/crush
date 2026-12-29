@@ -3,6 +3,12 @@
   "$id": "https://github.com/charmbracelet/crush/internal/config/config",
   "$ref": "#/$defs/Config",
   "$defs": {
+    "ArchiveRemotes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "Attribution": {
       "properties": {
         "trailer_style": {
@@ -243,6 +249,14 @@
           },
           "type": "object",
           "description": "Model configurations for different model types"
+        },
+        "model_overrides": {
+          "$ref": "#/$defs/ModelOverrides",
+          "description": "Model-specific overrides keyed by provider/model or model id"
+        },
+        "subagent_model": {
+          "$ref": "#/$defs/SelectedModel",
+          "description": "Optional model used for sub-agents spawned by the agent tool. Defaults to models.large when unset."
         },
         "providers": {
           "additionalProperties": {
@@ -525,6 +539,13 @@
           "examples": [
             "gopls"
           ]
+        },
+        "commands": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Per-OS command overrides keyed by runtime.GOOS; falls back to command when no key matches"
         },
         "args": {
           "items": {
@@ -857,6 +878,12 @@
       "additionalProperties": false,
       "type": "object"
     },
+    "ModelOverrides": {
+      "additionalProperties": {
+        "$ref": "#/$defs/SelectedModel"
+      },
+      "type": "object"
+    },
     "OAuthClient": {
       "properties": {
         "client_id": {
@@ -942,6 +969,18 @@
           "description": "Disable automatic conversation summarization",
           "default": false
         },
+        "web_search_backend": {
+          "$ref": "#/$defs/WebToolBackend",
+          "description": "Optional provider-API backend for the web_search tool. Omit for Brave local search."
+        },
+        "fetch_backend": {
+          "$ref": "#/$defs/WebToolBackend",
+          "description": "Optional provider-API backend for the fetch tool. Omit for the local default (direct HTTP fetch)."
+        },
+        "agentic_fetch_backend": {
+          "$ref": "#/$defs/WebToolBackend",
+          "description": "Optional provider-API backend for agentic_fetch. Omit for the local default (sub-agent dispatch)."
+        },
         "auto_summarize_threshold": {
           "type": "integer",
           "maximum": 99,
@@ -964,6 +1003,10 @@
             ".crush"
           ]
         },
+        "archive_remote": {
+          "$ref": "#/$defs/ArchiveRemotes",
+          "description": "Git remote URL(s) of the shared session-archive repo, as a string or an ordered list of candidate URLs. Setting it enables session archiving, including auto-cloning the archive working tree on first run. When several URLs are given, the first reachable one is used and crush re-points automatically if it becomes unreachable. Empty disables archiving."
+        },
         "disabled_tools": {
           "items": {
             "type": "string",
@@ -975,25 +1018,9 @@
           "type": "array",
           "description": "List of built-in tools to disable and hide from the agent"
         },
-        "enabled_tools": {
-          "items": {
-            "type": "string",
-            "examples": [
-              "lsp_rename",
-              "lsp_replace_symbol"
-            ]
-          },
-          "type": "array",
-          "description": "Opt-in built-in tools to give the agent. Only the LSP refactoring and lookup tools are opt-in."
-        },
         "disable_provider_auto_update": {
           "type": "boolean",
           "description": "Disable providers auto-update",
-          "default": false
-        },
-        "disable_subagents": {
-          "type": "boolean",
-          "description": "Prevent agents from starting subagents. Removes the agent, agent_dispatch, agent_send, agent_status, agent_stop, and agentic_fetch tools",
           "default": false
         },
         "disable_default_providers": {
@@ -1026,27 +1053,10 @@
           "description": "Automatically setup LSPs based on root markers",
           "default": true
         },
-        "redact_secrets": {
-          "type": "boolean",
-          "description": "Hide API keys, tokens, passwords, and private keys found in tool output, shell commands, and attachments before they reach the model",
-          "default": true
-        },
         "progress": {
           "type": "boolean",
           "description": "Show indeterminate progress updates during long operations",
           "default": true
-        },
-        "notifications": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "native",
-            "osc",
-            "bell",
-            "disabled"
-          ],
-          "description": "Notification style to use. Options: auto (default), native, osc, bell, disabled. Auto selects based on environment: native for local sessions, osc for SSH (with automatic OSC 99/777/9 detection).",
-          "default": "auto"
         },
         "disabled_skills": {
           "items": {
@@ -1068,6 +1078,33 @@
             0
           ]
         },
+        "banned_commands": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "fdisk",
+              "mkfs"
+            ]
+          },
+          "type": "array",
+          "description": "Override the bash tool's banned-command safety list. Omitted = use built-in defaults; an empty list = disable simple command bans entirely. Replaces the default list (does not merge). Argument-pattern blocks like 'apt install' stay enforced regardless."
+        },
+        "enabled_tools": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "lsp_rename",
+              "lsp_replace_symbol"
+            ]
+          },
+          "type": "array",
+          "description": "Opt-in built-in tools to give the agent. Only the LSP refactoring and lookup tools are opt-in."
+        },
+        "redact_secrets": {
+          "type": "boolean",
+          "description": "Hide API keys, tokens, passwords, and private keys found in tool output, shell commands, and attachments before they reach the model",
+          "default": true
+        },
         "max_background_jobs": {
           "type": "integer",
           "description": "How many background shell jobs may run at once in each session. Jobs that have finished never count against it. Across all sessions at most 500 run at once, or this many if it is higher. 0 or negative restores the default.",
@@ -1085,6 +1122,23 @@
             100,
             300
           ]
+        },
+        "notifications": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "native",
+            "osc",
+            "bell",
+            "disabled"
+          ],
+          "description": "Notification style to use. Options: auto (default), native, osc, bell, disabled. Auto selects based on environment: native for local sessions, osc for SSH (with automatic OSC 99/777/9 detection).",
+          "default": "auto"
+        },
+        "disable_subagents": {
+          "type": "boolean",
+          "description": "Prevent agents from starting subagents. Removes the agent, agent_dispatch, agent_send, agent_status, agent_stop, and agentic_fetch tools",
+          "default": false
         },
         "pinentry_integrated": {
           "type": "boolean",
@@ -1399,9 +1453,11 @@
           "enum": [
             "low",
             "medium",
-            "high"
+            "high",
+            "xhigh",
+            "max"
           ],
-          "description": "Reasoning effort level for OpenAI models that support it"
+          "description": "Reasoning effort level for reasoning-capable models"
         },
         "think": {
           "type": "boolean",
@@ -1448,6 +1504,16 @@
         "provider_options": {
           "type": "object",
           "description": "Additional provider-specific options for the model"
+        },
+        "model_family": {
+          "type": "string",
+          "description": "Free-form label exposed to the system-prompt template as .ModelFamily for per-family conditionals",
+          "examples": [
+            "Claude-Opus",
+            "GPT",
+            "DeepSeek",
+            "Qwen"
+          ]
         }
       },
       "additionalProperties": false,
@@ -1735,6 +1801,37 @@
       "type": "object",
       "required": [
         "url"
+      ]
+    },
+    "WebToolBackend": {
+      "properties": {
+        "provider": {
+          "type": "string",
+          "description": "Provider id from the providers section whose API hosts the web tool",
+          "examples": [
+            "kimi",
+            "anthropic"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "description": "Model id on that provider. Set for provider-native server-side tools (one-shot model call); leave empty for plain HTTP tool endpoints like Moonshot's /tools/search and /tools/fetch.",
+          "examples": [
+            "claude-haiku-4-5"
+          ]
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "Endpoint selector for providers with multiple plain-HTTP tool variants. For Moonshot web_search backends: 'search' (Web Search Basic",
+          "examples": [
+            "search_pro"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "provider"
       ]
     }
   }
