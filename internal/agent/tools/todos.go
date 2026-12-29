@@ -19,9 +19,14 @@ type TodosParams struct {
 }
 
 type TodoItem struct {
-	Content    string `json:"content" description:"Imperative, e.g. \"Run tests\""`
-	Status     string `json:"status" description:"pending, in_progress, or completed"`
-	ActiveForm string `json:"active_form" description:"Present continuous, e.g. \"Running tests\""`
+	Content string `json:"content" description:"What needs to be done (imperative form)"`
+	// Status is constrained to the three task states via the `enum` struct tag
+	// so strict-schema providers (OpenAI strict mode, DeepSeek, etc.) surface
+	// the allowed values to the model instead of letting it guess from the
+	// description. Without the enum, some models (notably DeepSeek 3.2) have
+	// been observed to emit an empty status and blow up the whole step.
+	Status     string `json:"status" description:"Task status" enum:"pending,in_progress,completed"`
+	ActiveForm string `json:"active_form" description:"Present continuous form (e.g., 'Running tests')"`
 }
 
 type TodosResponseMetadata struct {
@@ -54,6 +59,10 @@ func NewTodosTool(sessions session.Service) fantasy.AgentTool {
 				oldStatusByContent[todo.Content] = todo.Status
 			}
 
+			// Validate up front. Returning a Go error here would be treated as a
+			// critical tool failure by the agent loop (see agent.executeSingleTool)
+			// and kill the whole step. Instead, return a NewTextErrorResponse so
+			// the model sees the validation feedback and can retry the tool call.
 			for _, item := range params.Todos {
 				switch item.Status {
 				case "pending", "in_progress", "completed":

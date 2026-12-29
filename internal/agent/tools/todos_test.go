@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/require"
@@ -35,6 +36,18 @@ func (m *mockSessionService) CreateTaskSession(ctx context.Context, toolCallID, 
 	return session.Session{}, nil
 }
 
+func (m *mockSessionService) Fork(context.Context, string, string, string) (session.Session, error) {
+	return session.Session{}, nil
+}
+
+func (m *mockSessionService) SaveSelectedModels(context.Context, string, map[config.SelectedModelType]config.SelectedModel) error {
+	return nil
+}
+
+func (m *mockSessionService) SaveLoadedSkills(context.Context, string, []string) error {
+	return nil
+}
+
 func (m *mockSessionService) Get(ctx context.Context, id string) (session.Session, error) {
 	return m.sessions[id], nil
 }
@@ -54,6 +67,15 @@ func (m *mockSessionService) Save(ctx context.Context, s session.Session) (sessi
 
 func (m *mockSessionService) SaveCheckpoint(_ context.Context, s session.Session) (session.Session, error) {
 	return s, nil
+}
+
+func (m *mockSessionService) SaveTurnContext(context.Context, string, string, string) error {
+	return nil
+}
+func (m *mockSessionService) WorkingDir() string { return "" }
+
+func (m *mockSessionService) AddUsage(context.Context, string, float64, map[string]*session.ModelUsage) (session.Session, error) {
+	return session.Session{}, nil
 }
 
 func (m *mockSessionService) AddCost(context.Context, string, float64) (session.Session, error) {
