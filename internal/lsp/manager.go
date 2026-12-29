@@ -84,7 +84,7 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 		// of the actual name. Find and use the correct name.
 		actualName := resolveServerName(manager, name)
 		manager.AddServer(actualName, &powernapconfig.ServerConfig{
-			Command:     clientConfig.Command,
+			Command:     clientConfig.ResolvedCommand(),
 			Args:        clientConfig.Args,
 			Environment: clientConfig.Env,
 			FileTypes:   clientConfig.FileTypes,

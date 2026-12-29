@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -90,14 +91,18 @@ func createTransport(ctx context.Context, cfg *config.ConfigStore, name string, 
 			return nil, nil, err
 		}
 		cmd := exec.CommandContext(ctx, home.Long(command), args...)
-		// Start the server in the workspace directory, not the process cwd.
-		// In client/server mode one process hosts every workspace and keeps
-		// the cwd of whichever client spawned it, so a relative command or
-		// argument would otherwise resolve against another project.
+		// Start the server in the workspace directory and expose the same
+		// explicit host-path hint the fork has always supplied. Both survive
+		// client/server mode; user-supplied values win because envs come last.
+		var workDir string
 		if cfg != nil {
-			cmd.Dir = cfg.WorkingDir()
+			workDir = cfg.WorkingDir()
+			cmd.Dir = workDir
+			cmd.Env = append(cfg.Env(), "CRUSH_WORKING_DIRECTORY="+workDir)
+		} else {
+			cmd.Env = os.Environ()
 		}
-		cmd.Env = append(cfg.Env(), envs...)
+		cmd.Env = append(cmd.Env, envs...)
 		// Run the child in its own process group and kill the whole group when
 		// the session context is cancelled. A stdio server often spawns its own
 		// children (signal-mcp launches signal-cli); os/exec's default

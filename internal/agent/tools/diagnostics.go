@@ -5,6 +5,8 @@ import (
 	_ "embed"
 	"fmt"
 	"log/slog"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -119,6 +121,21 @@ func pendingNote(pending []string, advice string) string {
 		strings.Join(pending, ", "), lspDiagnosticsTimeout, advice)
 }
 
+// closeMissingFilesInLSPs asks every running LSP client to drop tracking
+// for files that have vanished on disk. Use this after any operation
+// that might have deleted or moved files outside the edit/write tools
+// (the canonical example is bash invoking `mv` or `rm`). Without this
+// nudge, servers like gopls keep publishing diagnostics against the
+// stale URI for the rest of the session.
+func closeMissingFilesInLSPs(ctx context.Context, manager *lsp.Manager) {
+	if manager == nil {
+		return
+	}
+	for client := range manager.Clients().Seq() {
+		client.CloseMissingFiles(ctx)
+	}
+}
+
 func getDiagnostics(filePath string, manager *lsp.Manager) string {
 	if manager == nil {
 		return ""
@@ -134,7 +151,7 @@ func getDiagnostics(filePath string, manager *lsp.Manager) string {
 				slog.Error("Failed to convert diagnostic location URI to path", "uri", location, "error", err)
 				continue
 			}
-			isCurrentFile := path == filePath
+			isCurrentFile := samePath(path, filePath)
 			for _, diag := range diags {
 				formattedDiag := formatDiagnostic(path, diag, lspName)
 				if isCurrentFile {
@@ -251,4 +268,17 @@ func countSeverity(diagnostics []string, severity string) int {
 		}
 	}
 	return count
+}
+
+// samePath reports whether `a` and `b` refer to the same on-disk file.
+// LSP-reported paths and tool-supplied paths can disagree on separator
+// direction and (on Windows) on drive-letter / component case, so a
+// plain == is too strict for the diagnostics current-file check.
+func samePath(a, b string) bool {
+	a = filepath.Clean(a)
+	b = filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }

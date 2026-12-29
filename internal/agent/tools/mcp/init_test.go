@@ -343,6 +343,7 @@ func TestCreateTransport_StdioStartsInWorkingDir(t *testing.T) {
 	ct, ok := tr.(*mcp.CommandTransport)
 	require.True(t, ok, "expected CommandTransport, got %T", tr)
 	require.Equal(t, workingDir, ct.Command.Dir)
+	require.Contains(t, ct.Command.Env, "CRUSH_WORKING_DIRECTORY="+workingDir)
 }
 
 // TestCreateTransport_HeadersResolution pins that a single failing

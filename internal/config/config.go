@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -370,8 +371,15 @@ func (m MCPConfig) redacted() MCPConfig {
 }
 
 type LSPConfig struct {
-	Disabled    bool              `json:"disabled,omitempty" jsonschema:"description=Whether this LSP server is disabled,default=false"`
-	Command     string            `json:"command,omitempty" jsonschema:"description=Command to execute for the LSP server,example=gopls"`
+	Disabled bool   `json:"disabled,omitempty" jsonschema:"description=Whether this LSP server is disabled,default=false"`
+	Command  string `json:"command,omitempty" jsonschema:"description=Command to execute for the LSP server,example=gopls"`
+	// Commands lets users pin a different binary per operating system. Keys
+	// are Go's `runtime.GOOS` values (e.g. "windows", "linux", "darwin").
+	// When a key matches the current GOOS its value wins over `Command`;
+	// otherwise we fall back to `Command`. This is how you ship a single
+	// crush.json for an LSP whose binary lives at different paths on
+	// Windows vs. Linux (e.g. the SiS `sis_headless -lsp` server).
+	Commands    map[string]string `json:"commands,omitempty" jsonschema:"description=Per-OS command overrides keyed by runtime.GOOS; falls back to command when no key matches,example={\"windows\":\"path\\\\to\\\\server.exe\"\\,\"linux\":\"path/to/server\"}"`
 	Args        []string          `json:"args,omitempty" jsonschema:"description=Arguments to pass to the LSP server command"`
 	Env         map[string]string `json:"env,omitempty" jsonschema:"description=Environment variables to set to the LSP server command"`
 	FileTypes   []string          `json:"filetypes,omitempty" jsonschema:"description=File types this LSP server handles,example=go,example=mod,example=rs,example=c,example=js,example=ts"`
@@ -379,6 +387,17 @@ type LSPConfig struct {
 	InitOptions map[string]any    `json:"init_options,omitempty" jsonschema:"description=Initialization options passed to the LSP server during initialize request"`
 	Options     map[string]any    `json:"options,omitempty" jsonschema:"description=LSP server-specific settings passed during initialization"`
 	Timeout     int               `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for LSP server initialization,default=30,example=60,example=120"`
+}
+
+// ResolvedCommand returns the command to invoke for this LSP after
+// applying any per-OS override from `Commands`. Empty return value means
+// "no command configured" and the caller should treat the LSP as
+// unavailable on this platform.
+func (l LSPConfig) ResolvedCommand() string {
+	if cmd, ok := l.Commands[runtime.GOOS]; ok && cmd != "" {
+		return cmd
+	}
+	return l.Command
 }
 
 // redacted returns a copy of l with its environment values replaced.
@@ -1666,10 +1685,9 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 		// NOTE: MiniMax has no good endpoint we can use to validate the API key.
 		return nil
 	case catwalk.InferenceProviderBedrock, catwalk.InferenceProviderBedrockEurope:
-		// NOTE: Bedrock has a `/foundation-models` endpoint that we could in
-		// theory use, but apparently the authorization is region-specific,
-		// so it's not so trivial.
-		if strings.HasPrefix(apiKey, "ABSK") { // Bedrock API keys
+		// Bedrock's model-listing endpoint is region-specific. The key prefix
+		// is the only provider-independent validation available.
+		if strings.HasPrefix(apiKey, "ABSK") {
 			return nil
 		}
 		return errors.New("not a valid bedrock api key")
@@ -1693,6 +1711,12 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 			testURL = baseURL + "/v1/models"
 			headers["x-api-key"] = apiKey
 			headers["anthropic-version"] = "2023-06-01"
+		case catwalk.Type("vercel"):
+			// Vercel does not validate API keys on its models endpoint.
+			if strings.HasPrefix(apiKey, "vck_") {
+				return nil
+			}
+			return errors.New("not a valid vercel api key")
 		default:
 			// Completions, responses, and custom provider types all expose
 			// an OpenAI-style /models endpoint.

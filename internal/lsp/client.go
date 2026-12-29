@@ -216,7 +216,7 @@ func (c *Client) createPowernapClient() error {
 	rootURI := string(protocol.URIFromPath(c.root.Lexical))
 
 	resolver := c.resolver()
-	command, err := resolver.ResolveValue(c.config.Command)
+	command, err := resolver.ResolveValue(c.config.ResolvedCommand())
 	if err != nil {
 		return fmt.Errorf("invalid lsp command: %w", err)
 	}
@@ -615,6 +615,37 @@ func (c *Client) closeAllFiles(ctx context.Context, client *powernap.Client) {
 			slog.Warn("Error closing file", "uri", uri, "error", err)
 		}
 	}
+}
+
+// CloseMissingFiles sends didClose for documents whose backing file no longer
+// exists. It preserves the original fork cleanup contract: local state is
+// discarded even if the notification fails, so stale diagnostics cannot linger.
+func (c *Client) CloseMissingFiles(ctx context.Context) int {
+	if c == nil {
+		return 0
+	}
+	closed := 0
+	for uri, info := range c.openFiles.Seq2() {
+		path, err := protocol.DocumentURI(uri).Path()
+		if err != nil {
+			continue
+		}
+		if _, err := os.Stat(path); err == nil || !os.IsNotExist(err) {
+			continue
+		}
+		info.mu.Lock()
+		if c.client != nil && info.Version > 0 {
+			if err := c.client.NotifyDidCloseTextDocument(ctx, uri); err != nil {
+				slog.Debug("didClose for missing file failed", "uri", uri, "error", err)
+			}
+		}
+		info.Version = 0
+		c.openFiles.CompareAndDelete(uri, info)
+		info.mu.Unlock()
+		c.setFileDiagnostics(protocol.DocumentURI(uri), 0, nil)
+		closed++
+	}
+	return closed
 }
 
 // forgetFile removes uri's entry, info, first closing the document through
