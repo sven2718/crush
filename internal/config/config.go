@@ -1575,6 +1575,7 @@ func allToolNames() []string {
 		"agentic_fetch",
 		"glob",
 		"grep",
+		"json",
 		"ls",
 		"question",
 		"sourcegraph",
