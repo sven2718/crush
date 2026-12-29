@@ -1622,6 +1622,8 @@ func allToolNames() []string {
 		"agent_send",
 		"agent_status",
 		"agent_stop",
+		"archive_search",
+		"archive_view",
 		"bash",
 		"powershell",
 		"crush_info",
@@ -1685,7 +1687,7 @@ func resolveAllowedTools(allTools []string, disabledTools []string) []string {
 }
 
 func resolveReadOnlyTools(tools []string) []string {
-	readOnlyTools := []string{"glob", "grep", "ls", "lsp_call_hierarchy", "lsp_definition", "lsp_symbols", "sourcegraph", "view"}
+	readOnlyTools := []string{"archive_search", "archive_view", "glob", "grep", "ls", "lsp_call_hierarchy", "lsp_definition", "lsp_symbols", "sourcegraph", "view"}
 	// filter to only include tools that are in allowedtools (include mode)
 	return filterSlice(tools, readOnlyTools, true)
 }

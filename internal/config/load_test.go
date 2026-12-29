@@ -1072,6 +1072,8 @@ func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
 		Options: &Options{
 			DisabledTools: []string{
 				"agent",
+				"archive_search",
+				"archive_view",
 				"bash",
 				"glob",
 				"grep",
