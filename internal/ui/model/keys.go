@@ -4,6 +4,7 @@ import "charm.land/bubbles/v2/key"
 
 type KeyMap struct {
 	Editor struct {
+		AddFile     key.Binding
 		SendMessage key.Binding
 		OpenEditor  key.Binding
 		Newline     key.Binding

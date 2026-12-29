@@ -85,11 +85,11 @@ const (
 	compactModeHeightBreakpoint = 30
 )
 
-// If pasted text has more than 10 newlines, treat it as a file attachment.
-const pasteLinesThreshold = 10
+// If pasted text has more than 30 newlines, treat it as a file attachment.
+const pasteLinesThreshold = 30
 
-// If pasted text has more than 1000 columns, treat it as a file attachment.
-const pasteColsThreshold = 1000
+// If pasted text has more than 3000 columns, treat it as a file attachment.
+const pasteColsThreshold = 3000
 
 // Session details panel max height.
 const sessionDetailsMaxHeight = 20
@@ -3394,15 +3394,10 @@ func (m *UI) fetchHyperCredits() tea.Cmd {
 	}
 }
 
-// hyperCreditsTicker schedules the next Hyper credits poll.
 func (m *UI) hyperCreditsTicker() tea.Cmd {
-	return tea.Tick(hyperCreditsPollInterval, func(time.Time) tea.Msg {
-		return hyperCreditsPollMsg{}
-	})
+	return tea.Tick(hyperCreditsPollInterval, func(time.Time) tea.Msg { return hyperCreditsPollMsg{} })
 }
 
-// fetchGitBranch reads the workspace's checked-out branch off the render
-// path. A failed read keeps whatever the last poll reported.
 func (m *UI) fetchGitBranch() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), gitBranchFetchTimeout)
@@ -3416,7 +3411,6 @@ func (m *UI) fetchGitBranch() tea.Cmd {
 	}
 }
 
-// gitBranchTicker schedules the next git branch poll.
 func (m *UI) gitBranchTicker() tea.Cmd {
 	gen := m.gitBranchPollGen
 	return tea.Tick(m.gitBranchPollDelay(), func(time.Time) tea.Msg {
@@ -3985,9 +3979,6 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 
 			case key.Matches(msg, m.keyMap.Editor.PasteImage):
-				if !m.currentModelSupportsImages() {
-					break
-				}
 				cmds = append(cmds, m.pasteImageFromClipboard)
 			case key.Matches(msg, m.keyMap.Editor.PasteText):
 				cmds = append(cmds, m.pasteTextFromClipboard)
@@ -4915,8 +4906,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 				k.Editor.CopySelection,
 				k.Editor.CutSelection,
 			}
+			editorBinds = append(editorBinds, k.Editor.PasteImage)
 			if m.currentModelSupportsImages() {
-				editorBinds = append(editorBinds, k.Editor.AddImage, k.Editor.PasteImage)
+				editorBinds = append(editorBinds, k.Editor.AddImage)
 			}
 			binds = append(binds, editorBinds)
 			if hasAttachments {
@@ -4993,8 +4985,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 				k.Editor.CopySelection,
 				k.Editor.CutSelection,
 			}
+			editorBinds = append(editorBinds, k.Editor.PasteImage)
 			if m.currentModelSupportsImages() {
-				editorBinds = append(editorBinds, k.Editor.AddImage, k.Editor.PasteImage)
+				editorBinds = append(editorBinds, k.Editor.AddImage)
 			}
 			binds = append(binds, editorBinds)
 			if hasAttachments {
@@ -6763,7 +6756,7 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 	hasTodos := hasSession && hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
 
-	commands, err := dialog.NewCommands(m.com, sessionID, hasSession, hasTodos, hasQueue, m.isTransparent, m.customCommands, m.mcpPrompts)
+	commands, err := dialog.NewCommands(m.com, sessionID, hasSession, hasTodos, hasQueue, canRetry, m.isTransparent, m.customCommands, m.mcpPrompts)
 	if err != nil {
 		return util.ReportError(err)
 	}
@@ -7962,17 +7955,21 @@ func (m *UI) pasteImageFromClipboard() tea.Msg {
 
 	textData, textErr := clipboard.Read(clipboard.FormatText)
 	if textErr != nil || len(textData) == 0 {
-		return nil // Clipboard is empty or does not contain an image
+		return nil
 	}
 
 	path := strings.TrimSpace(string(textData))
 	path = strings.ReplaceAll(path, "\\ ", " ")
 	if _, statErr := os.Stat(path); statErr != nil {
-		return nil // Clipboard does not contain an image or valid file path
+		// Most Ctrl+V traffic is just text. Feed it back into the normal paste
+		// handler so we keep one definition of text/file-path paste behavior.
+		return tea.PasteMsg{Content: string(textData)}
 	}
 
 	if !common.IsImagePath(path) {
-		return util.NewInfoMsg("File type is not a supported image format")
+		// A real file path is only special here when it names a supported image.
+		// Everything else should behave like ordinary pasted text.
+		return tea.PasteMsg{Content: string(textData)}
 	}
 
 	fileInfo, statErr := os.Stat(path)
@@ -8005,7 +8002,7 @@ func (m *UI) pasteImageFromClipboard() tea.Msg {
 	}
 }
 
-var pasteRE = regexp.MustCompile(`paste_(\d+).txt`)
+var pasteRE = regexp.MustCompile(`paste_(\d+)\.(?:txt|png)`)
 
 func (m *UI) pasteIdx() int {
 	result := 0
