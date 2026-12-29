@@ -172,6 +172,7 @@ type Workspace interface {
 
 	// Agent
 	AgentRun(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) error
+	AgentRetry(ctx context.Context, sessionID string) error
 	AgentRunChannel(ctx context.Context, channel, sessionID, prompt string, attachments ...message.Attachment) error
 	// AgentRunShellCommand runs a '!' command in the session. While it runs,
 	// onProgress, unless nil, gets what it prints: each part as it comes, or,

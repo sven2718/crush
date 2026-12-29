@@ -694,6 +694,27 @@ func (c *Client) SendMessage(ctx context.Context, id string, sessionID, runID, p
 	return nil
 }
 
+// RetryAgent asks the server to retry the session's failed turn: a
+// prompt-less run that resumes from persisted history (see
+// proto.AgentMessage.Resume).
+func (c *Client) RetryAgent(ctx context.Context, id string, sessionID string) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent", id), nil, jsonBody(proto.AgentMessage{
+		SessionID: sessionID,
+		Resume:    true,
+	}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to send retry request to agent: %w", err)
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode != http.StatusOK && rsp.StatusCode != http.StatusAccepted {
+		if msg := decodeErrorMessage(rsp.Body); msg != "" {
+			return fmt.Errorf("failed to send retry request to agent: status code %d: %s", rsp.StatusCode, msg)
+		}
+		return fmt.Errorf("failed to send retry request to agent: status code %d", rsp.StatusCode)
+	}
+	return nil
+}
+
 // decodeErrorMessage attempts to decode the response body as a
 // proto.Error and returns its message. It returns an empty string
 // when the body is empty or cannot be decoded into a proto.Error

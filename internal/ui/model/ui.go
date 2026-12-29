@@ -555,7 +555,10 @@ type UI struct {
 	// promptQueue is what the queue pill shows. Its server side is
 	// event-driven with a TTL backstop, fetched off-thread by
 	// dispatchPromptQueueRefresh (see workspace_cache.go).
-	promptQueue          promptQueue
+	promptQueue promptQueue
+	// lastTurnErrored gates the "Retry Last Request" command and is maintained
+	// from message pubsub events and session loads.
+	lastTurnErrored      bool
 	promptQueueCheckedAt time.Time
 	promptQueueInFlight  bool
 	// promptQueueGen is bumped by every queue state transition; an
@@ -1436,6 +1439,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		switch msg.Type {
 		case pubsub.CreatedEvent:
+			// A new user or assistant message starts a turn boundary, so
+			// any prior failure is no longer the retryable tail.
+			if msg.Payload.Role == message.User || msg.Payload.Role == message.Assistant {
+				m.lastTurnErrored = false
+			}
 			cmds = append(cmds, m.appendSessionMessage(msg.Payload))
 			// A new message is a run boundary — a user prompt starting
 			// a turn or the agent replying/dequeueing. Drop the
@@ -1452,6 +1460,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, cmd)
 			}
 		case pubsub.UpdatedEvent:
+			if msg.Payload.Role == message.Assistant && msg.Payload.IsFinished() {
+				m.lastTurnErrored = msg.Payload.IsErrorLike()
+			}
 			cmds = append(cmds, m.updateSessionMessage(msg.Payload))
 		case pubsub.DeletedEvent:
 			m.chat.RemoveMessage(msg.Payload.ID)
@@ -2228,6 +2239,19 @@ func (m *UI) setSessionMessagesWithBusy(msgs []message.Message, dispatchBusy map
 		m.lastUserMessageTime = msgPtrs[0].CreatedAt
 	}
 
+	// Restore the retry gate: the session's tail is retryable when the
+	// last non-tool message is an error-finished assistant. Tool
+	// messages at the tail are the synthetic error results of a turn
+	// that died mid-tool-call.
+	m.lastTurnErrored = false
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == message.Tool {
+			continue
+		}
+		m.lastTurnErrored = msgs[i].Role == message.Assistant && msgs[i].IsErrorLike()
+		break
+	}
+
 	// Add messages to chat with linked tool results
 	items := make([]chat.MessageItem, 0, len(msgs)*2)
 	for _, msg := range msgPtrs {
@@ -2874,6 +2898,24 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		if cmd := m.newSession(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+		m.dialog.CloseDialog(dialog.CommandsID)
+	case dialog.ActionRetryLast:
+		if m.isAgentBusy() {
+			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before retrying..."))
+			break
+		}
+		m.lastTurnErrored = false
+		m.agentBusyCache.set(true)
+		cmds = append(cmds, func() tea.Msg {
+			err := m.com.Workspace.AgentRetry(context.Background(), msg.SessionID)
+			if err != nil && !errors.Is(err, context.Canceled) {
+				return util.InfoMsg{
+					Type: util.InfoTypeError,
+					Msg:  fmt.Sprintf("%v", err),
+				}
+			}
+			return agentRunSubmittedMsg{}
+		})
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionSummarize:
 		// The palette entry collects emphasis first. The action handed back by
@@ -6826,6 +6868,7 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 	}
 	hasTodos := hasSession && hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
+	canRetry := hasSession && m.lastTurnErrored && !m.isAgentBusy()
 
 	commands, err := dialog.NewCommands(m.com, sessionID, hasSession, hasTodos, hasQueue, canRetry, m.isTransparent, m.customCommands, m.mcpPrompts)
 	if err != nil {
@@ -7860,6 +7903,7 @@ func (m *UI) newSession() tea.Cmd {
 	m.sidebarOffset = 0
 	m.sessionFiles = nil
 	m.sessionFileReads = nil
+	m.lastTurnErrored = false
 	m.setState(uiLanding, uiFocusEditor)
 	m.textarea.Focus()
 	m.chat.Blur()

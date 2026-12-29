@@ -63,6 +63,7 @@ func (b *Backend) dispatchRun(ws *Workspace, msg proto.AgentMessage, channel str
 		SessionID:   msg.SessionID,
 		Prompt:      msg.Prompt,
 		Attachments: proto.AttachmentsToMessage(msg.Attachments),
+		Resume:      msg.Resume,
 	}); err != nil {
 		return err
 	}
@@ -133,7 +134,12 @@ func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.Age
 	if channel != "" {
 		ctx = agent.WithChannel(ctx, channel)
 	}
-	_, err := coord.RunAccepted(ctx, accept, msg.SessionID, msg.Prompt, proto.AttachmentsToMessage(msg.Attachments)...)
+	var err error
+	if msg.Resume {
+		_, err = coord.ResumeAccepted(ctx, accept, msg.SessionID)
+	} else {
+		_, err = coord.RunAccepted(ctx, accept, msg.SessionID, msg.Prompt, proto.AttachmentsToMessage(msg.Attachments)...)
+	}
 	if err == nil || errors.Is(err, context.Canceled) {
 		return
 	}

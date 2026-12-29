@@ -67,7 +67,7 @@ func (a *sessionAgent) admit(ctx context.Context, call SessionAgentCall) (*sessi
 	mu.Unlock()
 
 	if canceled {
-		err = a.persistCanceledTurn(ctx, call, false)
+		err = a.persistCanceledTurn(ctx, call, call.Resume)
 		complete := notify.RunComplete{SessionID: call.SessionID, RunID: call.RunID, Cancelled: true}
 		if err != nil {
 			complete.Error = err.Error()

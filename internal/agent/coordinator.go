@@ -142,6 +142,14 @@ type Coordinator interface {
 	// consumed under dispatchMu once the accepted -> (cancel-on-entry |
 	// queued | active) transition is chosen.
 	RunAccepted(ctx context.Context, accept *AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error)
+	// Resume retries the session's failed turn: it re-runs the agent
+	// against the persisted history without appending a new user
+	// message. It is a no-op error when the session's last turn did not
+	// end in an error state.
+	Resume(ctx context.Context, sessionID string) (*fantasy.AgentResult, error)
+	// ResumeAccepted is Resume for the fire-and-forget dispatch path;
+	// see RunAccepted for the accept-handle contract.
+	ResumeAccepted(ctx context.Context, accept *AcceptedRun, sessionID string) (*fantasy.AgentResult, error)
 	BeginAccepted(sessionID string) *AcceptedRun
 	Cancel(sessionID string)
 	// CancelClient cancels only what one client, named with WithClientID,
@@ -503,12 +511,22 @@ func (c *coordinator) upgradeIfIdle() {
 
 // Run implements Coordinator.
 func (c *coordinator) Run(ctx context.Context, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
-	return c.run(ctx, nil, nil, sessionID, prompt, attachments...)
+	return c.run(ctx, nil, nil, sessionID, prompt, false, attachments...)
 }
 
 // RunAccepted implements Coordinator.
 func (c *coordinator) RunAccepted(ctx context.Context, accept *AcceptedRun, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
-	return c.run(ctx, accept, nil, sessionID, prompt, attachments...)
+	return c.run(ctx, accept, nil, sessionID, prompt, false, attachments...)
+}
+
+// Resume implements Coordinator.
+func (c *coordinator) Resume(ctx context.Context, sessionID string) (*fantasy.AgentResult, error) {
+	return c.run(ctx, nil, nil, sessionID, "", true)
+}
+
+// ResumeAccepted implements Coordinator.
+func (c *coordinator) ResumeAccepted(ctx context.Context, accept *AcceptedRun, sessionID string) (*fantasy.AgentResult, error) {
+	return c.run(ctx, accept, nil, sessionID, "", true)
 }
 
 // run is the shared implementation behind Run and RunAccepted. When
@@ -519,10 +537,10 @@ func (c *coordinator) RunAccepted(ctx context.Context, accept *AcceptedRun, sess
 // runReport delivers a subagent or job report: it folds into a turn in progress, or
 // starts one.
 func (c *coordinator) runReport(ctx context.Context, sessionID string, report message.SubAgentReport) (*fantasy.AgentResult, error) {
-	return c.run(ctx, nil, &report, sessionID, report.PromptText())
+	return c.run(ctx, nil, &report, sessionID, report.PromptText(), false)
 }
 
-func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *message.SubAgentReport, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *message.SubAgentReport, sessionID string, prompt string, resume bool, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
 	if err := c.readyWg.Wait(); err != nil {
 		return nil, err
 	}
@@ -615,6 +633,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 			HostContext:       c.hostContext.Get(),
 			Report:            report,
 			HiddenUserMessage: message.HiddenUserMessage(ctx),
+			Resume:            resume,
 			Attachments:       attachments,
 			Model:             model,
 			MaxOutputTokens:   maxTokens,

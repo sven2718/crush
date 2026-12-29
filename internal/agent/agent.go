@@ -809,7 +809,7 @@ func (a *sessionAgent) publishRunComplete(ctx context.Context, call SessionAgent
 // (e.g. backend.SendMessage) can apply the same checks and keep the error
 // contract consistent.
 func ValidateCall(call SessionAgentCall) error {
-	if strings.TrimSpace(call.Prompt) == "" && !message.ContainsTextAttachment(call.Attachments) {
+	if strings.TrimSpace(call.Prompt) == "" && !call.Resume && !message.ContainsTextAttachment(call.Attachments) {
 		return ErrEmptyPrompt
 	}
 	if call.SessionID == "" {
@@ -982,6 +982,12 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	if err != nil {
 		return turnOutcome{err: fmt.Errorf("failed to get session messages: %w", err)}
 	}
+	if call.Resume {
+		if err := validateResumeTarget(msgs); err != nil {
+			return turnOutcome{err: err}
+		}
+	}
+
 	// Generate title from the first real (non-shell) user prompt in the
 	// background; Run must not wait on it. CancelAll stops it.
 	if !hasUserTextMessage(msgs) {
@@ -2872,4 +2878,32 @@ func storeReasoningMetadata(msg *message.Message, reasoning fantasy.ReasoningCon
 			msg.SetReasoningResponsesData(meta)
 		}
 	}
+}
+
+// ErrNoFailedTurn reports a resume request against a session whose last
+// turn did not end in an error state — there is nothing to retry.
+var ErrNoFailedTurn = errors.New("no failed turn to retry")
+
+// validateResumeTarget checks that the persisted history ends in a
+// failed turn, making it a legal resume target. Tool messages at the
+// tail are skipped: a turn that errored mid-tool-call leaves synthetic
+// error results after the failed assistant message. The check also
+// guarantees the history preparePrompt rebuilds for the retry ends in
+// a user or tool message, which fantasy requires for a prompt-less
+// stream.
+func validateResumeTarget(msgs []message.Message) error {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		switch msgs[i].Role {
+		case message.Tool:
+			continue
+		case message.Assistant:
+			if msgs[i].IsErrorLike() {
+				return nil
+			}
+			return ErrNoFailedTurn
+		default:
+			return ErrNoFailedTurn
+		}
+	}
+	return ErrNoFailedTurn
 }

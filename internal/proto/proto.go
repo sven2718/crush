@@ -247,6 +247,7 @@ type AgentMessage struct {
 	ClientID    string       `json:"client_id,omitempty"`
 	Prompt      string       `json:"prompt"`
 	Attachments []Attachment `json:"attachments,omitempty"`
+	Resume      bool         `json:"resume,omitempty"`
 }
 
 // SessionNote is something the host application tells a session's agent,

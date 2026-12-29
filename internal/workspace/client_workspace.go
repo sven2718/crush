@@ -461,6 +461,10 @@ func (w *ClientWorkspace) AgentRunChannel(ctx context.Context, channel, sessionI
 	return errors.New("channel-originated runs are injected server-side in client/server mode")
 }
 
+func (w *ClientWorkspace) AgentRetry(ctx context.Context, sessionID string) error {
+	return w.client.RetryAgent(ctx, w.workspaceID(), sessionID)
+}
+
 func (w *ClientWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(output string, replace bool), isFirstMessage bool) (proto.ShellCommandResponse, error) {
 	var runID string
 	if onProgress != nil {
