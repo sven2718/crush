@@ -79,7 +79,7 @@ type SelectedModel struct {
 	Provider string `json:"provider" jsonschema:"required,description=The model provider ID that matches a key in the providers config,example=openai"`
 
 	// Only used by models that use the openai provider and need this set.
-	ReasoningEffort string `json:"reasoning_effort,omitempty" jsonschema:"description=Reasoning effort level for OpenAI models that support it,enum=low,enum=medium,enum=high"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty" jsonschema:"description=Reasoning effort level for reasoning-capable models,enum=low,enum=medium,enum=high,enum=xhigh,enum=max"`
 
 	// Used by anthropic models that can reason to indicate if the model should think.
 	Think bool `json:"think,omitempty" jsonschema:"description=Enable thinking mode for Anthropic models that support reasoning"`
@@ -94,7 +94,20 @@ type SelectedModel struct {
 
 	// Override provider specific options.
 	ProviderOptions map[string]any `json:"provider_options,omitempty" jsonschema:"description=Additional provider-specific options for the model"`
+
+	// ModelFamily is a free-form label ("Claude-Opus", "GPT",
+	// "DeepSeek", "Qwen", ...) surfaced to the system-prompt
+	// template as `{{.ModelFamily}}`.  Lets a repo-side
+	// `.crush/systemprompt.md.tpl` carry per-family conditional
+	// blocks ("You are Claude-Opus", DeepSeek's grounding-warning
+	// paragraph, GPT's bold-header convention, etc.) without
+	// maintaining N parallel template files.  Set per model_overrides
+	// entry; empty silently disables every conditional that references
+	// it.  Fork-only - upstream doesn't carry a notion of model family.
+	ModelFamily string `json:"model_family,omitempty" jsonschema:"description=Free-form label exposed to the system-prompt template as .ModelFamily for per-family conditionals,example=Claude-Opus,example=GPT,example=DeepSeek,example=Qwen"`
 }
+
+type ModelOverrides map[string]SelectedModel
 
 type ProviderConfig struct {
 	// The provider's id.
@@ -195,11 +208,16 @@ type ProviderConfig struct {
 
 // ToProvider converts the [ProviderConfig] to a [catwalk.Provider].
 func (c *ProviderConfig) ToProvider() catwalk.Provider {
-	return catwalk.Provider{
+	// Convert config provider to provider.Provider format
+	provider := catwalk.Provider{
 		Name:   c.Name,
 		ID:     catwalk.InferenceProvider(c.ID),
-		Models: c.Models,
+		Models: make([]catwalk.Model, len(c.Models)),
 	}
+
+	copy(provider.Models, c.Models)
+
+	return provider
 }
 
 func (c *ProviderConfig) SetupGitHubCopilot() {
@@ -1257,6 +1275,17 @@ type Config struct {
 	// We currently only support large/small as values here.
 	Models map[SelectedModelType]SelectedModel `json:"models,omitempty" jsonschema:"description=Model configurations for different model types,example={\"large\":{\"model\":\"gpt-4o\",\"provider\":\"openai\"}}"`
 
+	// Optional per-model overrides applied after the large/small selection is resolved.
+	ModelOverrides ModelOverrides `json:"model_overrides,omitempty" jsonschema:"description=Model-specific overrides keyed by provider/model or model id,example={\"openai/gpt-5.4\":{\"reasoning_effort\":\"xhigh\"}}"`
+
+	// SubAgentModel optionally swaps in a different model for sub-agents
+	// spawned through the `agent` tool (and similar internally-delegated
+	// tasks).  The point is to let an expensive top-level chat model hand
+	// focused subtasks off to a cheaper/faster model — e.g. run Opus for
+	// the main session but route delegated searches to DeepSeek.  When
+	// unset, sub-agents inherit the regular `models.large` selection.
+	SubAgentModel *SelectedModel `json:"subagent_model,omitempty" jsonschema:"description=Optional model used for sub-agents spawned by the agent tool. Defaults to models.large when unset."`
+
 	// Recently used models stored in the data directory config.
 	RecentModels map[SelectedModelType][]SelectedModel `json:"recent_models,omitempty" jsonschema:"-"`
 
@@ -1703,10 +1732,8 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 	}
 
 	if testURL == "" {
-		// The models API endpoint is determined by the provider type, which
-		// describes the API format the provider speaks.
 		switch c.Type {
-		case catwalk.TypeMessages:
+		case catwalk.TypeMessages, catwalk.Type("anthropic"):
 			baseURL = cmp.Or(baseURL, "https://api.anthropic.com")
 			testURL = baseURL + "/v1/models"
 			headers["x-api-key"] = apiKey
@@ -1718,12 +1745,15 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 			}
 			return errors.New("not a valid vercel api key")
 		default:
-			// Completions, responses, and custom provider types all expose
-			// an OpenAI-style /models endpoint.
 			baseURL = cmp.Or(baseURL, "https://api.openai.com/v1")
-			if providerID == catwalk.InferenceProviderOpenRouter {
+			switch providerID {
+			case catwalk.InferenceProviderOpenRouter:
 				testURL = baseURL + "/credits"
-			} else {
+			case catwalk.InferenceProviderOpenCodeGo:
+				testURL = strings.Replace(baseURL, "/go", "", 1) + "/models"
+			case catwalk.InferenceKimiCoding:
+				testURL = baseURL + "/v1/models"
+			default:
 				testURL = baseURL + "/models"
 				probeCompletions = true
 			}

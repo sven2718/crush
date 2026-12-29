@@ -166,7 +166,10 @@ type Coordinator interface {
 	ConfirmSummarize(context.Context, string, compaction.Preview) error
 	DiscardSummarize(context.Context, string, string) error
 	Model() Model
+	// UpdateModels refreshes shared models and the live agent's tools
+	// against the latest config snapshot.
 	UpdateModels(ctx context.Context) error
+
 	// SetSessionModel pins a session's model from its next turn on.
 	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error
 	// SetSessionSmallModel pins the model a session uses for titles and web
@@ -702,7 +705,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 // on the model and its provider, without catwalk's provider_options or any
 // reasoning settings derived from the model.
 func userProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.ProviderOptions {
-	return buildProviderOptions(model, providerCfg, false)
+	return buildProviderOptions(model, providerCfg, false, "")
 }
 
 func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDefaults bool) fantasy.ProviderOptions {
@@ -1203,7 +1206,6 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		Ledger:                 c.ledger,
 		ObserveMemory:          c.observesMemory(isSubAgent),
 	})
-
 	// The readiness goroutines below perform one-time setup — building the
 	// system prompt and the initial tool list — whose results the
 	// coordinator needs for its whole lifetime, so they must survive the
@@ -1463,6 +1465,10 @@ func (c *coordinator) observesMemory(isSubAgent bool) bool {
 // gets: provider construction, catalog resolution, request timeouts, and
 // the provider-specific wrappers.
 func (c *coordinator) buildModelFromSelection(ctx context.Context, modelCfg config.SelectedModel, isSubAgent bool) (Model, error) {
+	return c.buildSelectedModel(ctx, "", modelCfg, isSubAgent)
+}
+
+func (c *coordinator) buildSelectedModel(ctx context.Context, slot config.SelectedModelType, modelCfg config.SelectedModel, isSubAgent bool) (Model, error) {
 	providerCfg, ok := c.cfg.Config().Providers.Get(modelCfg.Provider)
 	if !ok {
 		return Model{}, fmt.Errorf("%s %w", modelCfg.Provider, errModelProviderNotConfigured)
@@ -1506,21 +1512,17 @@ func (c *coordinator) buildModelFromSelection(ctx context.Context, modelCfg conf
 	}
 
 	return Model{
-		Model:        languageModel,
-		CatwalkCfg:   *catwalkModel,
-		ModelCfg:     modelCfg,
-		FlatRate:     providerCfg.FlatRate,
-		OAuth:        providerCfg.OAuthToken != nil,
-		ProviderName: providerCfg.Name,
-
+		Model:                 languageModel,
+		CatwalkCfg:            *catwalkModel,
+		ModelCfg:              modelCfg,
+		FlatRate:              providerCfg.FlatRate,
+		OAuth:                 providerCfg.OAuthToken != nil,
+		ProviderName:          providerCfg.Name,
 		SystemPromptPrefix:    providerCfg.SystemPromptPrefix,
 		SessionAffinityHeader: providerCfg.SessionAffinityHeader,
 	}, nil
 }
 
-// hyperAPIKey resolves the Hyper API key from the live config, so an
-// OAuth token refreshed after the models were built is picked up by the
-// next credits fetch.
 func (c *coordinator) hyperAPIKey() string {
 	return config.ResolveHyperAPIKey(c.cfg.Config())
 }
@@ -2052,10 +2054,6 @@ func (c *coordinator) Model() Model {
 }
 
 func (c *coordinator) UpdateModels(ctx context.Context) error {
-	// A ChatGPT or Grok login without its model catalog — the fetch at
-	// login failed, or the credentials predate it — would leave the
-	// models dialog's subscription section empty. Fill it in lazily; the
-	// guards make this a no-op once a catalog exists.
 	c.cfg.RefetchOpenAIChatGPTModels(ctx)
 	c.cfg.RefetchGrokModels(ctx)
 
@@ -2072,10 +2070,6 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 }
 
 // updateAgentModels rebuilds the given agent's tools from the current
-// config, crediting model in the bash attribution trailer. The trailer is
-// last-writer-wins on the shared tool list: a turn continued outside a
-// run, such as a queued follow-up, reports whatever model was built last.
-// crush_info reads the running call's selection and is unaffected.
 func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent, name string, model Model) error {
 	agentCfg, ok := c.cfg.Config().Agents[name]
 	if !ok {

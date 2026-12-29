@@ -380,6 +380,9 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	} else {
 		slog.Warn("No signed-in provider yet, sign in to one of the configured providers")
 	}
+	// Tool and agent definitions are needed even while every provider waits
+	// for sign-in; constructing a runnable model remains separately gated.
+	store.SetupAgents()
 
 	// Capture initial staleness snapshot. Track every discovered config path,
 	// not just the ones that loaded, so a config file created after startup
@@ -1094,12 +1097,7 @@ func (c *Config) defaultModelSelection(knownProviders []catwalk.Provider) (large
 			}
 			defaultLargeModel = &providerConfig.Models[0]
 		}
-		largeModel = SelectedModel{
-			Provider:        string(p.ID),
-			Model:           defaultLargeModel.ID,
-			MaxTokens:       defaultLargeModel.DefaultMaxTokens,
-			ReasoningEffort: defaultLargeModel.Reasoning.DefaultEffortLevel,
-		}
+		largeModel = c.DefaultSelectedModel(string(p.ID), defaultLargeModel)
 
 		defaultSmallModel := c.GetModel(string(p.ID), p.DefaultSmallModelID)
 		if defaultSmallModel == nil {
@@ -1109,12 +1107,7 @@ func (c *Config) defaultModelSelection(knownProviders []catwalk.Provider) (large
 			}
 			defaultSmallModel = &providerConfig.Models[0]
 		}
-		smallModel = SelectedModel{
-			Provider:        string(p.ID),
-			Model:           defaultSmallModel.ID,
-			MaxTokens:       defaultSmallModel.DefaultMaxTokens,
-			ReasoningEffort: defaultSmallModel.Reasoning.DefaultEffortLevel,
-		}
+		smallModel = c.DefaultSelectedModel(string(p.ID), defaultSmallModel)
 		return largeModel, smallModel, err
 	}
 
@@ -1138,18 +1131,105 @@ func (c *Config) defaultModelSelection(knownProviders []catwalk.Provider) (large
 
 	providerConfig := enabledProviders[0]
 	defaultLargeModel := c.GetModel(providerConfig.ID, providerConfig.Models[0].ID)
-	largeModel = SelectedModel{
-		Provider:  providerConfig.ID,
-		Model:     defaultLargeModel.ID,
-		MaxTokens: defaultLargeModel.DefaultMaxTokens,
-	}
+	largeModel = c.DefaultSelectedModel(providerConfig.ID, defaultLargeModel)
 	defaultSmallModel := c.GetModel(providerConfig.ID, providerConfig.Models[0].ID)
-	smallModel = SelectedModel{
-		Provider:  providerConfig.ID,
-		Model:     defaultSmallModel.ID,
-		MaxTokens: defaultSmallModel.DefaultMaxTokens,
-	}
+	smallModel = c.DefaultSelectedModel(providerConfig.ID, defaultSmallModel)
 	return largeModel, smallModel, err
+}
+
+// DefaultSelectedModel returns the provider/model defaults with any
+// config-level model override layered on top.
+func (c *Config) DefaultSelectedModel(providerID string, model *catwalk.Model) SelectedModel {
+	selected := SelectedModel{
+		Provider:        providerID,
+		Model:           model.ID,
+		MaxTokens:       model.DefaultMaxTokens,
+		ReasoningEffort: model.Reasoning.DefaultEffortLevel,
+	}
+	return c.applyModelOverride(selected)
+}
+
+func (c *Config) applyModelOverride(selected SelectedModel) SelectedModel {
+	if selected.Provider == "" || selected.Model == "" || c.ModelOverrides == nil {
+		return selected
+	}
+
+	if override, ok := c.ModelOverrides[selected.Provider+"/"+selected.Model]; ok {
+		return mergeSelectedModel(selected, override)
+	}
+	if override, ok := c.ModelOverrides[selected.Model]; ok {
+		return mergeSelectedModel(selected, override)
+	}
+	return selected
+}
+
+// ModelFamily returns the free-form family label configured for
+// (provider, modelID) via `model_overrides`, or "" if none is set.
+// Lookup mirrors applyModelOverride's two-key probe so the same
+// crush.json shape works for both reasoning-effort overrides and
+// family labels.  Used by prompt.Build to populate
+// {{.ModelFamily}} on the system-prompt template; an empty result
+// just means every `{{if eq .ModelFamily "X"}}` block silently
+// skips, which is the documented degradation.
+func (c *Config) ModelFamily(provider, modelID string) string {
+	if c == nil || c.ModelOverrides == nil || provider == "" || modelID == "" {
+		return ""
+	}
+	if override, ok := c.ModelOverrides[provider+"/"+modelID]; ok && override.ModelFamily != "" {
+		return override.ModelFamily
+	}
+	if override, ok := c.ModelOverrides[modelID]; ok && override.ModelFamily != "" {
+		return override.ModelFamily
+	}
+	return ""
+}
+
+func mergeSelectedModel(base, override SelectedModel) SelectedModel {
+	if override.Provider != "" {
+		base.Provider = override.Provider
+	}
+	if override.Model != "" {
+		base.Model = override.Model
+	}
+	if override.ReasoningEffort != "" {
+		base.ReasoningEffort = override.ReasoningEffort
+	}
+	if override.Think {
+		base.Think = true
+	}
+	if override.MaxTokens > 0 {
+		base.MaxTokens = override.MaxTokens
+	}
+	if override.Temperature != nil {
+		base.Temperature = override.Temperature
+	}
+	if override.TopP != nil {
+		base.TopP = override.TopP
+	}
+	if override.TopK != nil {
+		base.TopK = override.TopK
+	}
+	if override.FrequencyPenalty != nil {
+		base.FrequencyPenalty = override.FrequencyPenalty
+	}
+	if override.PresencePenalty != nil {
+		base.PresencePenalty = override.PresencePenalty
+	}
+	if override.ProviderOptions != nil {
+		base.ProviderOptions = override.ProviderOptions
+	}
+	// Fork-only: ModelFamily is part of the merged surface so
+	// configureSelectedModels' Catwalk-branch path (any crush.json
+	// naming a real provider+model) still carries the family label
+	// into the merged SelectedModel.  The prompt template doesn't
+	// read the merged struct - prompt.Build looks it up directly
+	// from ModelOverrides via Config.ModelFamily - but downstream
+	// callers that inspect c.Models[<slot>] (e.g. session-pin
+	// overlays) get a consistent view.
+	if override.ModelFamily != "" {
+		base.ModelFamily = override.ModelFamily
+	}
+	return base
 }
 
 // resolvedModels holds the result of resolving user-configured model
@@ -1177,7 +1257,7 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 	if largeModelConfigured {
 		large = cfg.applyModelOverride(applySelection(cfg, defaultLarge, largeModelSelected))
 	}
-	_, smallModelConfigured := cfg.Models[SelectedModelTypeSmall]
+	smallModelSelected, smallModelConfigured := cfg.Models[SelectedModelTypeSmall]
 	if smallModelConfigured {
 		small = cfg.applyModelOverride(applySelection(cfg, defaultSmall, smallModelSelected))
 	}
@@ -1202,6 +1282,12 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 
 	result.Large = large
 	result.Small = small
+	if provider, ok := cfg.Providers.Get(result.Large.Provider); ok && provider.NeedsSignIn() {
+		// Keep the saved selection on disk for sign-in, but do not treat it
+		// as usable while constructing this session's agent.
+		result.Large = SelectedModel{}
+		result.Small = SelectedModel{}
+	}
 	return result, nil
 }
 

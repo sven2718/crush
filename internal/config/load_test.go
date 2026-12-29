@@ -2378,6 +2378,146 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		require.Equal(t, int64(300), small.MaxTokens)
 	})
 
+	t.Run("should apply per-model overrides after selecting the configured model", func(t *testing.T) {
+		knownProviders := []catwalk.Provider{
+			{
+				ID:                  "openai",
+				APIKey:              "abc",
+				DefaultLargeModelID: "gpt-5.4",
+				DefaultSmallModelID: "gpt-5.4",
+				Models: []catwalk.Model{
+					{
+						ID:               "gpt-5.4",
+						DefaultMaxTokens: 128000,
+						Reasoning:        catwalk.Reasoning{DefaultEffortLevel: "medium"},
+					},
+				},
+			},
+			{
+				ID:                  "deepseek",
+				APIKey:              "abc",
+				DefaultLargeModelID: "deepseek-reasoner",
+				DefaultSmallModelID: "deepseek-reasoner",
+				Models: []catwalk.Model{
+					{
+						ID:               "deepseek-reasoner",
+						DefaultMaxTokens: 32000,
+						Reasoning:        catwalk.Reasoning{DefaultEffortLevel: "medium"},
+					},
+				},
+			},
+			{
+				ID:                  "anthropic",
+				APIKey:              "abc",
+				DefaultLargeModelID: "claude-opus-4-7",
+				DefaultSmallModelID: "claude-opus-4-7",
+				Models: []catwalk.Model{
+					{
+						ID:               "claude-opus-4-7",
+						DefaultMaxTokens: 126000,
+						Reasoning:        catwalk.Reasoning{DefaultEffortLevel: "medium"},
+					},
+				},
+			},
+		}
+
+		cfg := &Config{
+			Models: map[SelectedModelType]SelectedModel{
+				"large": {
+					Provider: "openai",
+					Model:    "gpt-5.4",
+				},
+				"small": {
+					Provider: "anthropic",
+					Model:    "claude-opus-4-7",
+				},
+			},
+			ModelOverrides: ModelOverrides{
+				"openai/gpt-5.4": {
+					ReasoningEffort: "xhigh",
+					MaxTokens:       96000,
+				},
+				"deepseek/deepseek-reasoner": {
+					ReasoningEffort: "high",
+				},
+				"claude-opus-4-7": {
+					ReasoningEffort: "max",
+					Think:           true,
+				},
+			},
+		}
+		cfg.setDefaults("/tmp", "")
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		require.NoError(t, err)
+
+		resolved, resolveErr := resolveSelectedModels(cfg, knownProviders)
+		require.NoError(t, resolveErr)
+		cfg.Models[SelectedModelTypeLarge] = resolved.Large
+		cfg.Models[SelectedModelTypeSmall] = resolved.Small
+
+		large := cfg.Models[SelectedModelTypeLarge]
+		small := cfg.Models[SelectedModelTypeSmall]
+		require.Equal(t, "gpt-5.4", large.Model)
+		require.Equal(t, "openai", large.Provider)
+		require.Equal(t, "xhigh", large.ReasoningEffort)
+		require.Equal(t, int64(96000), large.MaxTokens)
+		require.Equal(t, "claude-opus-4-7", small.Model)
+		require.Equal(t, "anthropic", small.Provider)
+		require.Equal(t, "max", small.ReasoningEffort)
+		require.True(t, small.Think)
+
+		deepseekDefault, _, err := cfg.defaultModelSelection([]catwalk.Provider{knownProviders[1]})
+		require.NoError(t, err)
+		require.Equal(t, "deepseek-reasoner", deepseekDefault.Model)
+		require.Equal(t, "high", deepseekDefault.ReasoningEffort)
+	})
+
+	t.Run("provider default selection keeps per-model overrides on runtime selection", func(t *testing.T) {
+		knownProviders := []catwalk.Provider{
+			{
+				ID:                  "anthropic",
+				APIKey:              "abc",
+				DefaultLargeModelID: "claude-opus-4-7",
+				DefaultSmallModelID: "claude-opus-4-7",
+				Models: []catwalk.Model{
+					{
+						ID:               "claude-opus-4-7",
+						DefaultMaxTokens: 64000,
+						Reasoning:        catwalk.Reasoning{DefaultEffortLevel: "medium"},
+					},
+				},
+			},
+		}
+
+		cfg := &Config{
+			ModelOverrides: ModelOverrides{
+				"anthropic/claude-opus-4-7": {
+					ReasoningEffort: "max",
+					Think:           true,
+					MaxTokens:       126000,
+				},
+			},
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+		require.NoError(t, err)
+
+		model := cfg.GetModel("anthropic", "claude-opus-4-7")
+		require.NotNil(t, model)
+
+		selected := cfg.DefaultSelectedModel("anthropic", model)
+		require.Equal(t, "anthropic", selected.Provider)
+		require.Equal(t, "claude-opus-4-7", selected.Model)
+		require.Equal(t, "max", selected.ReasoningEffort)
+		require.True(t, selected.Think)
+		require.Equal(t, int64(126000), selected.MaxTokens)
+	})
+
 	t.Run("should override the max tokens only", func(t *testing.T) {
 		knownProviders := []catwalk.Provider{
 			{

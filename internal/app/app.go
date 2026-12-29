@@ -505,6 +505,12 @@ func (app *App) UpdateAgentModel(ctx context.Context) error {
 	return coord.UpdateModels(ctx)
 }
 
+// OverrideModels exposes overrideModelsForNonInteractive for callers outside
+// the app package, notably the `crush prompt` debug command.
+func (app *App) OverrideModels(ctx context.Context, largeModel, smallModel string) error {
+	return app.overrideModelsForNonInteractive(ctx, largeModel, smallModel)
+}
+
 // overrideModelsForNonInteractive parses the model strings and temporarily
 // overrides the model configurations, then rebuilds the agent.
 // Format: "model-name" (searches all providers) or "provider/model-name".
@@ -512,11 +518,28 @@ func (app *App) UpdateAgentModel(ctx context.Context) error {
 // If largeModel is provided but smallModel is not, the small model defaults to
 // the provider's default small model.
 func (app *App) overrideModelsForNonInteractive(ctx context.Context, largeModel, smallModel string) error {
-	providers := app.config.Config().Providers.Copy()
+	cfg := app.config.Config()
+	providers := cfg.Providers.Copy()
 
 	largeMatches, smallMatches, err := findModels(providers, largeModel, smallModel)
 	if err != nil {
 		return err
+	}
+
+	// resolveSelected hydrates a (provider, modelID) pair into a
+	// fully-populated SelectedModel: it picks up Catwalk defaults
+	// (max tokens, reasoning effort) AND any crush.json
+	// `model_overrides` entry keyed on the same provider/model.  This
+	// keeps `crush prompt --model=foo` in lockstep with the TUI's
+	// /model picker, which already routes through DefaultSelectedModel
+	// (see internal/ui/dialog/models_item.go).  Bypassing it here
+	// silently dropped per-model overrides (`model_family`, reasoning
+	// settings, etc.) on the non-interactive path.
+	resolveSelected := func(providerID, modelID string) config.SelectedModel {
+		if m := cfg.GetModel(providerID, modelID); m != nil {
+			return cfg.DefaultSelectedModel(providerID, m)
+		}
+		return config.SelectedModel{Provider: providerID, Model: modelID}
 	}
 
 	var largeProviderID string
@@ -529,10 +552,7 @@ func (app *App) overrideModelsForNonInteractive(ctx context.Context, largeModel,
 		}
 		largeProviderID = found.provider
 		slog.Info("Overriding large model for non-interactive run", "provider", found.provider, "model", found.modelID)
-		app.config.OverridePreferredModel(config.SelectedModelTypeLarge, config.SelectedModel{
-			Provider: found.provider,
-			Model:    found.modelID,
-		})
+		app.config.OverridePreferredModel(config.SelectedModelTypeLarge, resolveSelected(found.provider, found.modelID))
 	}
 
 	// Override small model.
@@ -543,14 +563,12 @@ func (app *App) overrideModelsForNonInteractive(ctx context.Context, largeModel,
 			return err
 		}
 		slog.Info("Overriding small model for non-interactive run", "provider", found.provider, "model", found.modelID)
-		app.config.OverridePreferredModel(config.SelectedModelTypeSmall, config.SelectedModel{
-			Provider: found.provider,
-			Model:    found.modelID,
-		})
+		app.config.OverridePreferredModel(config.SelectedModelTypeSmall, resolveSelected(found.provider, found.modelID))
 
 	case largeModel != "":
 		// No small model specified, but large model was - use provider's default.
 		smallCfg := app.GetDefaultSmallModel(largeProviderID)
+		smallCfg = resolveSelected(smallCfg.Provider, smallCfg.Model)
 		app.config.OverridePreferredModel(config.SelectedModelTypeSmall, smallCfg)
 	}
 
@@ -633,12 +651,7 @@ func (app *App) GetDefaultSmallModel(providerID string) config.SelectedModel {
 	}
 
 	slog.Info("Using provider default small model", "provider", providerID, "model", defaultSmallModelID)
-	return config.SelectedModel{
-		Provider:        providerID,
-		Model:           defaultSmallModelID,
-		MaxTokens:       model.DefaultMaxTokens,
-		ReasoningEffort: model.Reasoning.DefaultEffortLevel,
-	}
+	return cfg.DefaultSelectedModel(providerID, model)
 }
 
 // chatGPTSmallModel picks a lightweight model from the ChatGPT catalog,

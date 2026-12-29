@@ -141,7 +141,18 @@ func (c *coordinator) modelSet(subAgent bool) ModelSet {
 
 func (c *coordinator) mainModels() ModelSet { return c.modelSet(false) }
 
-func (c *coordinator) subAgentModels() ModelSet { return c.modelSet(true) }
+func (c *coordinator) subAgentModels() ModelSet {
+	models := c.modelSet(true)
+	if sel := c.cfg.Config().SubAgentModel; sel != nil {
+		if model, err := c.selectionModel(*sel, true); err == nil {
+			models.Large = model
+		} else {
+			slog.Warn("subagent_model is unavailable; falling back to models.large",
+				"provider", sel.Provider, "model", sel.Model, "error", err)
+		}
+	}
+	return models
+}
 
 // pinnedModels returns the configured models with the ones a session has
 // pinned in their place.

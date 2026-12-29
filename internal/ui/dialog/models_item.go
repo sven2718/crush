@@ -74,7 +74,9 @@ type ModelItem struct {
 	showProvider bool
 }
 
-// SelectedModel returns this model item as a [config.SelectedModel] instance.
+// SelectedModel returns the provider/model identity for this list item.
+// The caller re-derives defaults via Config.DefaultSelectedModel so configured
+// model overrides remain authoritative.
 func (m *ModelItem) SelectedModel() config.SelectedModel {
 	return config.SelectedModel{
 		Model:           m.model.ID,
