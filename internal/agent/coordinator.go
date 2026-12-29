@@ -2559,6 +2559,66 @@ func (c *coordinator) askToSignInAgain(err error, model Model) {
 	})
 }
 
+// salvageSubAgentOutput builds a parent-facing digest when the child
+// finished without a final text reply — typically a max_tokens stop
+// after a long reasoning/tool loop. Prefer the last assistant text;
+// otherwise list the tools it actually called so the parent can see
+// what was tried instead of an empty error.
+func (c *coordinator) salvageSubAgentOutput(ctx context.Context, sessionID string) string {
+	if err := c.messages.FlushAll(ctx); err != nil {
+		slog.Debug("flush child messages before salvage", "session", sessionID, "error", err)
+	}
+	msgs, err := c.messages.List(ctx, sessionID)
+	if err != nil {
+		return ""
+	}
+
+	var lastText string
+	var tools []string
+	for _, msg := range msgs {
+		if msg.Role != message.Assistant {
+			continue
+		}
+		if text := strings.TrimSpace(msg.Content().Text); text != "" {
+			lastText = text
+		}
+		for _, tc := range msg.ToolCalls() {
+			if tc.Name == "" {
+				continue
+			}
+			tools = append(tools, tc.Name)
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("Sub-agent finished without a final text reply")
+	if lastText != "" {
+		b.WriteString(".\n\nLast assistant text:\n")
+		b.WriteString(lastText)
+		return b.String()
+	}
+	if len(tools) == 0 {
+		return ""
+	}
+	fmt.Fprintf(&b, " after %d tool call", len(tools))
+	if len(tools) != 1 {
+		b.WriteByte('s')
+	}
+	b.WriteString(" (")
+	b.WriteString(strings.Join(summarizeToolNames(tools), ", "))
+	b.WriteString("). No usable answer was produced.")
+	return b.String()
+}
+
+func summarizeToolNames(names []string) []string {
+	const max = 12
+	if len(names) <= max {
+		return names
+	}
+	head := append([]string(nil), names[:max]...)
+	return append(head, fmt.Sprintf("… +%d more", len(names)-max))
+}
+
 // discoverSkills is a thin fallback wrapper used only when no
 // skills.Manager has been threaded through to the coordinator. All
 // production call sites (backend.CreateWorkspace, setupLocalWorkspace)

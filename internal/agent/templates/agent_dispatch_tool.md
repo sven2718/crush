@@ -1,4 +1,4 @@
-Start a background subagent. It returns at once with the subagent's name (your `label` with a first name added, e.g. `betty-date-impl`). The result arrives later as a `<subagent-report>` under that name and wakes you with a new turn. Do other independent work, then end your turn. Do not poll or sleep.
+Start a background subagent. It returns at once with the subagent's name (your `label` with a first name added, e.g. `betty-date-impl`). The result arrives later as a `<subagent-report>` under that name and wakes you with a new turn. Keep working on whatever does not depend on it. When nothing is left that does not, end your turn: the report wakes you with a new turn, so ending one here is not abandoning the task.
 
 Use it to fan out work or offload heavy reading. For an answer you need before continuing, use `agent`, which blocks.
 
