@@ -208,6 +208,39 @@ func TestNormalizedReplace(t *testing.T) {
 		require.Equal(t, "func main() {\n    fmt.Println(\"goodbye\")\n}\n", result)
 	})
 
+	t.Run("terminal newline preserves the following line", func(t *testing.T) {
+		t.Parallel()
+		content := "func main() {\n\t\tcontent := string(body)\n\n\t\tswitch format {\n\t\tcase \"text\":\n\t\t}\n}\n"
+		old := "\tcontent := string(body)\n\n\tswitch format {\n"
+		new := "\tcontent := string(body)\n\n\tswitch format {\n"
+		result, ok := normalizedReplace(content, old, new, false)
+		require.True(t, ok)
+		require.Equal(t, content, result)
+	})
+
+	t.Run("terminal newline with changed replacement", func(t *testing.T) {
+		t.Parallel()
+		content := "func main() {\n\t\tfoo()\n\t\tbar()\n}\n"
+		result, ok := normalizedReplace(content, "    foo()\n", "    baz()\n", false)
+		require.True(t, ok)
+		require.Equal(t, "func main() {\n\t\tbaz()\n\t\tbar()\n}\n", result)
+	})
+
+	t.Run("terminal newline deletion removes the whole line", func(t *testing.T) {
+		t.Parallel()
+		content := "func main() {\n\t\tfoo()\n\t\tbar()\n}\n"
+		result, ok := normalizedReplace(content, "    foo()\n", "", false)
+		require.True(t, ok)
+		require.Equal(t, "func main() {\n\t\tbar()\n}\n", result)
+	})
+
+	t.Run("terminal newline removal requires exact matching", func(t *testing.T) {
+		t.Parallel()
+		content := "func main() {\n\t\tfoo()\n\t\tbar()\n}\n"
+		_, ok := normalizedReplace(content, "    foo()\n", "    baz()", false)
+		require.False(t, ok)
+	})
+
 	t.Run("ambiguous match fails", func(t *testing.T) {
 		t.Parallel()
 		content := "func a() {\n\tfoo()\n}\nfunc b() {\n\tfoo()\n}\n"

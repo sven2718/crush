@@ -24,6 +24,12 @@ type normMatch struct{ startLine, endLine int }
 func findNormalizedMatches(content, old string) []normMatch {
 	contentLines := strings.Split(content, "\n")
 	oldLines := strings.Split(old, "\n")
+	// A terminal newline delimits the final line; it does not add another
+	// blank line to the match. Keeping the split's empty sentinel would make
+	// the whole-line boundary check reject every otherwise valid match.
+	if len(oldLines) > 1 && oldLines[len(oldLines)-1] == "" {
+		oldLines = oldLines[:len(oldLines)-1]
+	}
 
 	normOld := joinNormalized(oldLines)
 	if strings.TrimSpace(normOld) == "" {
@@ -78,6 +84,13 @@ func normalizedReplace(content, old, new string, replaceAll bool) (string, bool)
 		return "", false // Ambiguous; let the model disambiguate.
 	}
 
+	oldHasTerminalNewline := strings.HasSuffix(old, "\n")
+	if oldHasTerminalNewline && new != "" && !strings.HasSuffix(new, "\n") {
+		// Exact replacement would join the replacement to the following line.
+		// That is not a whole-line operation, so leave it to an exact match.
+		return "", false
+	}
+
 	contentLines := strings.Split(content, "\n")
 	fileUnit := detectIndentUnit(contentLines)
 
@@ -86,7 +99,15 @@ func normalizedReplace(content, old, new string, replaceAll bool) (string, bool)
 	for _, m := range slices.Backward(matches) {
 		actual := strings.Join(contentLines[m.startLine:m.endLine+1], "\n")
 		adapted := adaptIndentation(actual, old, new, fileUnit)
-		adaptedLines := strings.Split(adapted, "\n")
+		var adaptedLines []string
+		if adapted != "" {
+			if oldHasTerminalNewline {
+				// The original line delimiter still separates the replacement
+				// from the following line when result is joined.
+				adapted = strings.TrimSuffix(adapted, "\n")
+			}
+			adaptedLines = strings.Split(adapted, "\n")
+		}
 		result = slices.Concat(result[:m.startLine], adaptedLines, result[m.endLine+1:])
 	}
 

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/db"
+	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -142,9 +144,9 @@ func TestApplyEditToContentReplacementModes(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "multiple times")
 
-	newContent, _, err = applyEditToContent(content, MultiEditOperation{})
-	require.NoError(t, err)
-	require.Equal(t, content, newContent)
+	_, _, err = applyEditToContent(content, MultiEditOperation{})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "cannot both be empty")
 }
 
 func TestMultiEditSequentialApplication(t *testing.T) {
@@ -381,4 +383,131 @@ func TestEditSchemaAllowsEditsOnly(t *testing.T) {
 	t.Parallel()
 	info := NewEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, &mockEditFileTracker{}, t.TempDir()).Info()
 	require.Equal(t, []string{"file_path"}, info.Required)
+}
+
+// TestEditToolWithoutPriorViewAppliesWithNote verifies a batch edit proceeds
+// with an advisory when the session has not read the file.
+func TestEditToolWithoutPriorViewAppliesWithNote(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	tool, _ := newMultiEditToolForTest(t, workingDir)
+	filePath := filepath.Join(workingDir, "test.txt")
+	require.NoError(t, os.WriteFile(filePath, []byte("hello\n"), 0o644))
+
+	resp := runMultiEditTool(t, tool, ctx, EditParams{
+		FilePath: filePath,
+		Edits: []MultiEditOperation{{
+			OldString: "hello",
+			NewString: "world",
+		}},
+	})
+
+	require.False(t, resp.IsError, resp.Content)
+	require.Contains(t, resp.Content, "had not been viewed")
+	updated, err := os.ReadFile(filePath)
+	require.NoError(t, err)
+	require.Equal(t, "world\n", string(updated))
+}
+
+// TestEditToolAfterExternalChangeAppliesWithNote verifies a batch edit proceeds
+// with an advisory when the file changed after the last read.
+func TestEditToolAfterExternalChangeAppliesWithNote(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	tool, tracker := newMultiEditToolForTest(t, workingDir)
+	filePath := filepath.Join(workingDir, "test.txt")
+	require.NoError(t, os.WriteFile(filePath, []byte("hello\n"), 0o644))
+
+	// Simulate a view followed by an external modification: the tracker
+	// believes the file was seen, but the on-disk mod time is newer.
+	tracker.RecordRead(ctx, "test-session", filePath)
+	future := time.Now().Add(time.Hour)
+	require.NoError(t, os.Chtimes(filePath, future, future))
+
+	resp := runMultiEditTool(t, tool, ctx, EditParams{
+		FilePath: filePath,
+		Edits: []MultiEditOperation{{
+			OldString: "hello",
+			NewString: "world",
+		}},
+	})
+
+	require.False(t, resp.IsError, resp.Content)
+	require.Contains(t, resp.Content, "changed on disk after")
+	updated, err := os.ReadFile(filePath)
+	require.NoError(t, err)
+	require.Equal(t, "world\n", string(updated))
+}
+
+// TestEditToolRejectsEmptyBatchBeforeFileAccess verifies an empty batch edit
+// returns the same actionable argument error as the single-edit form.
+func TestEditToolRejectsEmptyBatchBeforeFileAccess(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	tool, _ := newMultiEditToolForTest(t, workingDir)
+
+	resp := runMultiEditTool(t, tool, t.Context(), EditParams{
+		FilePath: filepath.Join(workingDir, "new.txt"),
+		Edits:    []MultiEditOperation{{}},
+	})
+
+	require.True(t, resp.IsError)
+	require.Equal(t, "old_string and new_string cannot both be empty; provide new_string to create a file or old_string to edit one", resp.Content)
+	_, err := os.Stat(filepath.Join(workingDir, "new.txt"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+// TestEditToolRejectsEmptyContentBeforeFileAccess verifies a missing single
+// edit produces an actionable argument error without creating a file.
+func TestEditToolRejectsEmptyContentBeforeFileAccess(t *testing.T) {
+	t.Parallel()
+
+	tool := NewEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, &mockEditFileTracker{}, t.TempDir())
+	resp := runToolForTest(t, tool, EditToolName, EditParams{FilePath: filepath.Join(t.TempDir(), "new.txt")})
+	require.True(t, resp.IsError)
+	require.Equal(t, "old_string and new_string cannot both be empty; provide new_string to create a file or old_string to edit one", resp.Content)
+}
+
+func newMultiEditToolForTest(t *testing.T, workingDir string) (fantasy.AgentTool, filetracker.Service) {
+	t.Helper()
+
+	dbConn, err := db.Connect(context.Background(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, dbConn.Close())
+	})
+
+	queries := db.New(dbConn)
+	_, err = queries.CreateSession(context.Background(), db.CreateSessionParams{
+		ID:    "test-session",
+		Title: "Test Session",
+	})
+	require.NoError(t, err)
+
+	permissions := &mockPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
+	historySvc := &mockHistoryService{Broker: pubsub.NewBroker[history.File]()}
+	tracker := filetracker.NewService(queries, workingDir)
+	return NewEditTool(nil, permissions, historySvc, tracker, workingDir), tracker
+}
+
+func runMultiEditTool(t *testing.T, tool fantasy.AgentTool, ctx context.Context, params EditParams) fantasy.ToolResponse {
+	t.Helper()
+
+	input, err := json.Marshal(params)
+	require.NoError(t, err)
+
+	call := fantasy.ToolCall{
+		ID:    "test-call",
+		Name:  EditToolName,
+		Input: string(input),
+	}
+
+	resp, err := tool.Run(ctx, call)
+	require.NoError(t, err)
+	return resp
 }

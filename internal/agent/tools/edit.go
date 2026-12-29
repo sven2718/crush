@@ -81,6 +81,9 @@ func NewEditTool(
 			if params.FilePath == "" {
 				return fantasy.NewTextErrorResponse("file_path is required"), nil
 			}
+			if len(params.Edits) == 0 && params.OldString == "" && params.NewString == "" {
+				return fantasy.NewTextErrorResponse("old_string and new_string cannot both be empty; provide new_string to create a file or old_string to edit one"), nil
+			}
 
 			params.FilePath = filepathext.SmartJoin(workingDir, params.FilePath)
 
