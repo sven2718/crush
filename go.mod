@@ -215,3 +215,5 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
+
+replace charm.land/fantasy => github.com/sven2718/fantasy v0.0.0-20261229212035-a6a18276a145
