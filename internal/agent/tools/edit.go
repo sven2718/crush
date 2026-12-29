@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"strings"
-	"time"
 
 	"charm.land/fantasy"
 	"github.com/aymanbagabas/go-udiff"
@@ -203,47 +202,36 @@ func commitFileChange(edit editContext, sessionID string, target writeTarget, ol
 	return nil
 }
 
-func loadExistingFile(edit editContext, filePath, sessionError string) (sessionID, rawContent, oldContent string, resp fantasy.ToolResponse, err error) {
+func loadExistingFile(edit editContext, filePath, sessionError string) (sessionID, rawContent, oldContent, note string, resp fantasy.ToolResponse, err error) {
 	fileInfo, err := os.Stat(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("file not found: %s", filePath)), nil
+			return "", "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("file not found: %s", filePath)), nil
 		}
-		return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to access file: %s", err)), nil
+		return "", "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to access file: %s", err)), nil
 	}
 
 	if fileInfo.IsDir() {
-		return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("path is a directory, not a file: %s", filePath)), nil
+		return "", "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("path is a directory, not a file: %s", filePath)), nil
 	}
 
 	sessionID = GetSessionFromContext(edit.ctx)
 	if sessionID == "" {
-		return "", "", "", fantasy.ToolResponse{}, fmt.Errorf("%s", sessionError)
+		return "", "", "", "", fantasy.ToolResponse{}, fmt.Errorf("%s", sessionError)
 	}
 
-	lastRead := edit.filetracker.LastReadTime(edit.ctx, sessionID, filePath)
-	if lastRead.IsZero() {
-		return "", "", "", fantasy.NewTextErrorResponse("you must read the file before editing it. Use the View tool first"), nil
-	}
-
-	modTime := fileInfo.ModTime().Truncate(time.Second)
-	if modTime.After(lastRead) {
-		return "", "", "", fantasy.NewTextErrorResponse(
-			fmt.Sprintf(
-				"file %s has been modified since it was last read (mod time: %s, last read: %s)",
-				filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339),
-			),
-		), nil
-	}
+	// Staleness no longer blocks the edit; it only attaches an advisory
+	// note to the result so the model can sanity-check if it wants.
+	note = stalenessNote(edit.ctx, edit.filetracker, sessionID, filePath, fileInfo)
 
 	content, err := readFile(edit.ctx, filePath)
 	if err != nil {
-		return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read file: %s", err)), nil
+		return "", "", "", note, fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read file: %s", err)), nil
 	}
 
 	rawContent = string(content)
 	oldContent, _ = fsext.ToUnixLineEndings(rawContent)
-	return sessionID, rawContent, oldContent, fantasy.ToolResponse{}, nil
+	return sessionID, rawContent, oldContent, note, fantasy.ToolResponse{}, nil
 }
 
 // restoreLineEndings returns newContent, an edit of oldContent (the LF

@@ -10,6 +10,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/diff"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/redact"
 )
@@ -34,6 +35,9 @@ const MultiEditToolName = "multiedit"
 
 func validateEdits(edits []MultiEditOperation) error {
 	for i, edit := range edits {
+		if edit.OldString == "" && edit.NewString == "" {
+			return fmt.Errorf("old_string and new_string cannot both be empty; provide new_string to create a file or old_string to edit one")
+		}
 		if i > 0 && edit.OldString == "" {
 			return fmt.Errorf("edit %d: only the first edit can have empty old_string (for file creation)", i+1)
 		}
@@ -110,6 +114,7 @@ func createFile(edit editContext, filePath string, edits []MultiEditOperation, c
 		return NewPermissionDeniedResponse(meta), nil
 	}
 
+	content = fsext.ApplyEOL(content, fsext.ResolveEOLForWrite(filePath, nil))
 	if err := target.replace(edit.ctx, "", content); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
 	}
@@ -131,7 +136,7 @@ func createFile(edit editContext, filePath string, edits []MultiEditOperation, c
 // editFile applies a batch of replacements to an existing file, writing
 // nothing unless every one applies.
 func editFile(edit editContext, filePath string, edits []MultiEditOperation, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	sessionID, rawContent, oldContent, resp, err := loadExistingFile(edit, filePath, "session ID is required for editing a file")
+	sessionID, rawContent, oldContent, note, resp, err := loadExistingFile(edit, filePath, "session ID is required for editing a file")
 	if err != nil {
 		return fantasy.ToolResponse{}, err
 	}
@@ -185,9 +190,17 @@ func editFile(edit editContext, filePath string, edits []MultiEditOperation, cal
 		return NewPermissionDeniedResponse(meta), nil
 	}
 
-	writeContent := restoreLineEndings(rawContent, oldContent, newContent)
+	var writeContent string
+	if style := fsext.LookupGitAttrEOL(filePath); style != fsext.EOLUnknown {
+		writeContent = fsext.ApplyEOL(newContent, style)
+	} else {
+		writeContent = restoreLineEndings(rawContent, oldContent, newContent)
+	}
 	if err := commitFileChange(edit, sessionID, target, rawContent, writeContent); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
+	}
+	if note != "" {
+		message += "\n\n" + note
 	}
 	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(withWhitespaceNote(message, corrected)), meta), nil
 }
@@ -216,7 +229,7 @@ func failedEditsResponse(failed []FailedEdit, total int) fantasy.ToolResponse {
 // after whitespace normalization.
 func applyEditToContent(content string, edit MultiEditOperation) (string, bool, error) {
 	if edit.OldString == "" && edit.NewString == "" {
-		return content, false, nil
+		return "", false, fmt.Errorf("old_string and new_string cannot both be empty; provide new_string to create a file or old_string to edit one")
 	}
 	if edit.OldString == "" {
 		return "", false, fmt.Errorf("old_string cannot be empty for content replacement")

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/diff"
@@ -66,25 +65,26 @@ func NewWriteTool(
 			filePath := filepathext.SmartJoin(workingDir, params.FilePath)
 
 			fileInfo, err := os.Stat(filePath)
+			var note string
 			if err == nil {
 				if fileInfo.IsDir() {
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Path is a directory, not a file: %s", filePath)), nil
 				}
 
-				modTime := fileInfo.ModTime().Truncate(time.Second)
-				lastRead := filetracker.LastReadTime(ctx, sessionID, filePath)
-				if modTime.After(lastRead) {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("File %s has been modified since it was last read.\nLast modification: %s\nLast read: %s\n\nPlease read the file again before modifying it.",
-						filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339))), nil
-				}
+				// Staleness no longer blocks the write; it only attaches an
+				// advisory note to the result so the model can sanity-check
+				// if it wants.
+				note = stalenessNote(ctx, filetracker, sessionID, filePath, fileInfo)
 			} else if !os.IsNotExist(err) {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to check file: %s", err)), nil
 			}
 
 			target := newWriteTarget(ctx, root, filePath)
 			oldContent := ""
+			var oldBytes []byte
 			if fileInfo != nil && !fileInfo.IsDir() {
-				oldBytes, readErr := readFile(ctx, filePath)
+				var readErr error
+				oldBytes, readErr = readFile(ctx, filePath)
 				if readErr != nil {
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read file: %s", readErr)), nil
 				}
@@ -134,8 +134,9 @@ func NewWriteTool(
 				}), nil
 			}
 
+			writeContent := fsext.ApplyEOL(params.Content, fsext.ResolveEOLForWrite(filePath, oldBytes))
 			edit := editContext{ctx: ctx, files: files, filetracker: filetracker}
-			if err := commitFileChange(edit, sessionID, target, oldContent, params.Content); err != nil {
+			if err := commitFileChange(edit, sessionID, target, oldContent, writeContent); err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
 			}
 
@@ -143,6 +144,9 @@ func NewWriteTool(
 
 			result := fmt.Sprintf("File successfully written: %s", filePath)
 			result = fmt.Sprintf("<result>\n%s\n</result>", result)
+			if note != "" {
+				result += "\n" + note
+			}
 			result += getDiagnostics(filePath, lspManager) + pending
 			return fantasy.WithResponseMetadata(
 				fantasy.NewTextResponse(result),
