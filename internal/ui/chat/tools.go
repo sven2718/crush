@@ -237,7 +237,7 @@ func newBaseToolMessageItem(
 	canceled bool,
 ) *baseToolMessageItem {
 	// we only do full width for diffs (as far as I know)
-	hasCappedWidth := toolCall.Name != tools.EditToolName && toolCall.Name != tools.MultiEditToolName
+	hasCappedWidth := toolCall.Name != tools.EditToolName && toolCall.Name != tools.MultiEditToolName && toolCall.Name != tools.FindReplaceToolName
 
 	status := ToolStatusRunning
 	if canceled {
@@ -309,6 +309,8 @@ func NewToolMessageItem(
 		item = NewWriteToolMessageItem(sty, toolCall, result, canceled)
 	case tools.EditToolName, tools.MultiEditToolName:
 		item = NewEditToolMessageItem(sty, toolCall, result, canceled)
+	case tools.FindReplaceToolName:
+		item = NewFindReplaceToolMessageItem(sty, toolCall, result, canceled)
 	case tools.GlobToolName:
 		item = NewGlobToolMessageItem(sty, toolCall, result, canceled)
 	case tools.GrepToolName:
@@ -1633,6 +1635,17 @@ func (t *baseToolMessageItem) formatParametersForCopy() string {
 			}
 			return file
 		}
+	case tools.FindReplaceToolName:
+		var params tools.FindReplaceParams
+		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
+			var parts []string
+			parts = append(parts, fmt.Sprintf("**Path:** %s", fsext.PrettyPath(params.Path)))
+			parts = append(parts, fmt.Sprintf("**Pattern:** %s", params.Pattern))
+			if params.Regex {
+				parts = append(parts, "**Mode:** regex")
+			}
+			return strings.Join(parts, "\n")
+		}
 	case tools.WriteToolName:
 		var params tools.WriteParams
 		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
@@ -1809,6 +1822,8 @@ func (t *baseToolMessageItem) formatResultForCopy() string {
 		return t.formatViewResultForCopy()
 	case tools.EditToolName, tools.MultiEditToolName:
 		return t.formatEditResultForCopy()
+	case tools.FindReplaceToolName:
+		return t.formatFindReplaceResultForCopy()
 	case tools.WriteToolName:
 		return t.formatWriteResultForCopy()
 	case tools.FetchToolName:
@@ -1976,6 +1991,38 @@ func editDiffForCopy(fileName, patch, oldContent, newContent string, additions, 
 		return diff.GenerateDiff(oldContent, newContent, fileName)
 	}
 	return diff.Relabel(patch, fileName), additions, removals
+}
+
+// formatFindReplaceResultForCopy formats find/replace tool results for clipboard.
+func (t *baseToolMessageItem) formatFindReplaceResultForCopy() string {
+	if t.result == nil || t.result.Metadata == "" {
+		if t.result != nil {
+			return t.result.Content
+		}
+		return ""
+	}
+
+	var meta tools.FindReplaceResponseMetadata
+	if json.Unmarshal([]byte(t.result.Metadata), &meta) != nil {
+		return t.result.Content
+	}
+
+	var result strings.Builder
+	result.WriteString(t.result.Content)
+
+	var diffs []string
+	for _, f := range meta.Files {
+		if f.Diff != "" && f.Skipped == "" {
+			diffs = append(diffs, f.Diff)
+		}
+	}
+	if len(diffs) > 0 {
+		result.WriteString("\n\n```diff\n")
+		result.WriteString(strings.Join(diffs, "\n"))
+		result.WriteString("\n```")
+	}
+
+	return result.String()
 }
 
 // formatWriteResultForCopy formats write tool results for clipboard.
@@ -2176,6 +2223,8 @@ func prettifyToolName(name string) string {
 		return "Edit"
 	case tools.MultiEditToolName:
 		return "Multi-Edit"
+	case tools.FindReplaceToolName:
+		return "Find/Replace"
 	case tools.FetchToolName:
 		return "Fetch"
 	case tools.AgenticFetchToolName:

@@ -1561,6 +1561,8 @@ func allToolNames() []string {
 		"job_kill",
 		"terminal",
 		"edit",
+		"find_replace",
+		"load_skill",
 		"lsp_diagnostics",
 		"lsp_references",
 		"lsp_restart",

@@ -47,6 +47,8 @@ func (p *Permissions) renderToolContent(width int) string {
 		return p.renderWriteContent(width)
 	case tools.ReplaceSymbolToolName:
 		return p.renderReplaceSymbolContent(width)
+	case tools.FindReplaceToolName:
+		return p.renderFindReplaceContent(width)
 	case tools.DownloadToolName:
 		return p.renderDownloadContent(width)
 	case tools.FetchToolName:
@@ -112,6 +114,31 @@ func (p *Permissions) renderReplaceSymbolContent(contentWidth int) string {
 		return ""
 	}
 	return p.renderDiff(params.FilePath, params.OldContent, params.NewContent, contentWidth)
+}
+
+func (p *Permissions) renderFindReplaceContent(width int) string {
+	params, ok := p.permission.Params.(tools.FindReplacePermissionsParams)
+	if !ok {
+		return ""
+	}
+
+	var lines []string
+	lines = append(lines, p.renderKeyValue("Path", fsext.PrettyPath(params.Path), width))
+	lines = append(lines, p.renderKeyValue("Pattern", params.Pattern, width))
+	lines = append(lines, p.renderKeyValue("Replacement", params.Replacement, width))
+	if params.Regex {
+		lines = append(lines, p.renderKeyValue("Mode", "regex", width))
+	}
+	lines = append(lines, p.renderKeyValue("Files", fmt.Sprintf("%d file(s)", params.FileCount), width))
+
+	if len(params.Files) > 0 && len(params.Files) <= 10 {
+		lines = append(lines, "")
+		for _, f := range params.Files {
+			lines = append(lines, "  "+fsext.PrettyPath(f))
+		}
+	}
+
+	return strings.Join(lines, "\n")
 }
 
 func (p *Permissions) renderDiff(filePath, oldContent, newContent string, contentWidth int) string {

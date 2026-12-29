@@ -249,6 +249,11 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 		if filePath != "" {
 			lines = append(lines, p.renderKeyValue("File", fsext.PrettyPathIn(filePath, p.workingDir()), contentWidth))
 		}
+	case tools.FindReplaceToolName:
+		if params, ok := p.permission.Params.(tools.FindReplacePermissionsParams); ok {
+			lines = append(lines, p.renderKeyValue("Path", fsext.PrettyPath(params.Path), contentWidth))
+			lines = append(lines, p.renderKeyValue("Files", fmt.Sprintf("%d file(s)", params.FileCount), contentWidth))
+		}
 	case tools.LSToolName:
 		if params, ok := p.permission.Params.(tools.LSPermissionsParams); ok {
 			lines = append(lines, p.renderKeyValue("Directory", fsext.PrettyPathIn(params.Path, p.workingDir()), contentWidth))

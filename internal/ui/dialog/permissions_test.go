@@ -225,6 +225,72 @@ func TestPermissions_BashSessionButtonNamesProgram(t *testing.T) {
 	require.NotContains(t, buttons(""), "git")
 }
 
+func TestPermissions_ToolSpecificRendering(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s}
+
+	tests := []struct {
+		name        string
+		toolName    string
+		params      any
+		wantHeader  []string
+		wantContent []string
+	}{
+		{
+			name:     "powershell",
+			toolName: tools.PowerShellToolName,
+			params: tools.BashPermissionsParams{
+				Command:     "Get-ChildItem C:/dev",
+				Description: "List development directories",
+			},
+			wantHeader:  []string{"Desc", "List development directories"},
+			wantContent: []string{"Get-ChildItem C:/dev"},
+		},
+		{
+			name:     "find replace",
+			toolName: tools.FindReplaceToolName,
+			params: tools.FindReplacePermissionsParams{
+				Path:        "C:/dev/crush",
+				Pattern:     "old",
+				Replacement: "new",
+				Regex:       true,
+				FileCount:   1,
+				Files:       []string{"C:/dev/crush/main.go"},
+			},
+			wantHeader:  []string{"Path", "Files", "1 file(s)"},
+			wantContent: []string{"Pattern", "old", "Replacement", "new", "Mode", "regex", "main.go"},
+		},
+		{
+			name:     "agentic fetch",
+			toolName: tools.AgenticFetchToolName,
+			params: tools.AgenticFetchPermissionsParams{
+				URL:    "https://example.com/docs",
+				Prompt: "Find the installation instructions",
+			},
+			wantContent: []string{"URL: https://example.com/docs", "Prompt: Find the installation instructions"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewPermissions(com, permission.PermissionRequest{
+				ID:       "perm-test",
+				ToolName: tc.toolName,
+				Params:   tc.params,
+			})
+			header := ansi.Strip(p.renderHeader(100))
+			content := ansi.Strip(p.renderToolContent(100))
+			for _, want := range tc.wantHeader {
+				require.Contains(t, header, want)
+			}
+			for _, want := range tc.wantContent {
+				require.Contains(t, content, want)
+			}
+		})
+	}
+}
+
 func TestPermissions_FetchSessionButtonNamesSite(t *testing.T) {
 	t.Parallel()
 	s := styles.CharmtonePantera()

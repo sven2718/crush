@@ -243,6 +243,113 @@ func (e *EditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 }
 
 // -----------------------------------------------------------------------------
+// FindReplace Tool
+// -----------------------------------------------------------------------------
+
+// FindReplaceToolMessageItem is a message item that represents a find/replace tool call.
+type FindReplaceToolMessageItem struct {
+	*baseToolMessageItem
+}
+
+var _ ToolMessageItem = (*FindReplaceToolMessageItem)(nil)
+
+// NewFindReplaceToolMessageItem creates a new [FindReplaceToolMessageItem].
+func NewFindReplaceToolMessageItem(
+	sty *styles.Styles,
+	toolCall message.ToolCall,
+	result *message.ToolResult,
+	canceled bool,
+) ToolMessageItem {
+	return newBaseToolMessageItem(sty, toolCall, result, &FindReplaceToolRenderContext{}, canceled)
+}
+
+// FindReplaceToolRenderContext renders find/replace tool messages.
+type FindReplaceToolRenderContext struct{}
+
+// RenderTool implements the [ToolRenderer] interface.
+func (f *FindReplaceToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
+	if opts.IsStreamingInput() {
+		return pendingTool(sty, "Find/Replace", opts.Anim, opts.Compact)
+	}
+
+	var params tools.FindReplaceParams
+	if err := json.Unmarshal([]byte(opts.ToolCall.Input), &params); err != nil {
+		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, width)
+	}
+
+	root := fsext.PrettyPath(params.Path)
+	toolParams := []string{root, params.Pattern}
+	if params.Replacement != "" {
+		toolParams = append(toolParams, "→", params.Replacement)
+	}
+	if params.Regex {
+		toolParams = append(toolParams, "regex")
+	}
+	if params.DryRun {
+		toolParams = append(toolParams, "dry-run")
+	}
+
+	header := toolHeader(sty, opts.Status, "Find/Replace", width, opts, toolParams...)
+	if opts.Compact {
+		return header
+	}
+
+	if earlyState, ok := toolStateBlock(sty, opts, width, header); ok {
+		return earlyState
+	}
+
+	if !opts.HasResult() {
+		return header
+	}
+
+	var meta tools.FindReplaceResponseMetadata
+	if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err != nil || len(meta.Files) == 0 {
+		bodyWidth := width - toolBodyLeftPaddingTotal
+		body := sty.Tool.Body.Render(toolOutputPlainContent(sty, opts.Result.Content, bodyWidth, opts.ExpandedContent))
+		return joinToolParts(header, body)
+	}
+
+	// Concatenate per-file unified diffs and render them.
+	var diffs []string
+	for _, f := range meta.Files {
+		if f.Diff != "" && f.Skipped == "" {
+			diffs = append(diffs, f.Diff)
+		}
+	}
+
+	if len(diffs) == 0 {
+		bodyWidth := width - toolBodyLeftPaddingTotal
+		body := sty.Tool.Body.Render(toolOutputPlainContent(sty, opts.Result.Content, bodyWidth, opts.ExpandedContent))
+		return joinToolParts(header, body)
+	}
+
+	combined := strings.Join(diffs, "\n")
+	body := toolOutputDiffContentFromUnified(sty, combined, width, opts.ExpandedContent)
+
+	// Add a note if some files were skipped or the run was capped.
+	var notes []string
+	skipped := 0
+	for _, f := range meta.Files {
+		if f.Skipped != "" {
+			skipped++
+		}
+	}
+	if meta.StoppedEarly {
+		notes = append(notes, "stopped early due to safety caps")
+	}
+	if skipped > 0 {
+		notes = append(notes, fmt.Sprintf("%d file(s) skipped", skipped))
+	}
+	if len(notes) > 0 {
+		noteTag := sty.Tool.NoteTag.Render("Note")
+		note := fmt.Sprintf("%s %s", noteTag, sty.Tool.NoteMessage.Render(strings.Join(notes, "; ")))
+		body = body + "\n\n" + note
+	}
+
+	return joinToolParts(header, body)
+}
+
+// -----------------------------------------------------------------------------
 // Download Tool
 // -----------------------------------------------------------------------------
 
