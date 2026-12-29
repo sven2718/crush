@@ -580,7 +580,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 		return nil, errModelProviderNotConfigured
 	}
 
-	mergedOptions, temp, topP, topK, freqPenalty, presPenalty := mergeCallOptions(model, providerCfg)
+	mergedOptions, temp, topP, topK, freqPenalty, presPenalty := mergeCallOptions(model, providerCfg, sessionID)
 
 	// Inject session_id for OpenRouter sticky routing (no-op for other providers).
 	injectOpenrouterSessionID(mergedOptions, sessionID)
@@ -697,8 +697,8 @@ func effectiveReasoningEffort(model Model) string {
 	return ""
 }
 
-func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.ProviderOptions {
-	return buildProviderOptions(model, providerCfg, true)
+func getProviderOptions(model Model, providerCfg config.ProviderConfig, sessionID string) fantasy.ProviderOptions {
+	return buildProviderOptions(model, providerCfg, true, sessionID)
 }
 
 // userProviderOptions returns only the provider_options the user configured
@@ -708,7 +708,7 @@ func userProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy
 	return buildProviderOptions(model, providerCfg, false, "")
 }
 
-func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDefaults bool) fantasy.ProviderOptions {
+func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDefaults bool, sessionID string) fantasy.ProviderOptions {
 	options := fantasy.ProviderOptions{}
 
 	cfgOpts := []byte("{}")
@@ -761,6 +761,25 @@ func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDe
 	shouldSetEffort := withDefaults && model.CatwalkCfg.CanReason() &&
 		reasoningEffort != "" &&
 		slices.Contains(levels, reasoningEffort)
+
+	// DOC_REFERENCE crush
+	// OpenAI prompt-cache affinity
+	//
+	// The affinity headers sent by sessionAgent are useful to gateways,
+	// but OpenAI's direct API documents `prompt_cache_key` in the request
+	// body. OpenAI combines this stable key with its prompt-prefix hash
+	// when routing cacheable requests, improving the odds that successive
+	// turns find the same cached prefill. Partitioning by session also
+	// avoids pooling unrelated conversations onto one busy routing key.
+	//
+	// Set this only for the direct OpenAI provider. Azure and arbitrary
+	// OpenAI-compatible services may reject an extension they do not
+	// implement. Explicit provider/model configuration always wins,
+	// including an explicit null used to disable this default.
+	// END_DOC_REFERENCE
+	if _, configured := mergedOptions["prompt_cache_key"]; providerCfg.Type == openai.Name && sessionID != "" && !configured {
+		mergedOptions["prompt_cache_key"] = sessionCacheKey(sessionID)
+	}
 
 	switch servingProvider(providerCfg, model.CatwalkCfg) {
 	case openai.Name:
@@ -897,7 +916,31 @@ func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDe
 		}
 
 	case openaicompat.Name, hyper.Name:
+		// DOC_REFERENCE crush
+		// OpenAI-compat prompt-cache affinity
+		//
+		// Moonshot/Kimi document `prompt_cache_key` on chat completions as a
+		// stable session/task id that improves automatic prefix-cache hit
+		// rates for coding agents. Only inject it for hosts that advertise
+		// the field — other openai-compat endpoints may reject unknown body
+		// keys. Explicit provider/model configuration always wins, including
+		// an explicit null used to disable this default.
+		// END_DOC_REFERENCE
 		extraBody := make(map[string]any)
+
+		// Fantasy's openaicompat ProviderOptions has no prompt_cache_key
+		// field, so the key travels via extra_body, which the provider
+		// merges onto the request root. An explicit null means "disable":
+		// drop it rather than forwarding a JSON null.
+		cacheKey, cacheKeyConfigured := mergedOptions["prompt_cache_key"]
+		if cacheKeyConfigured {
+			delete(mergedOptions, "prompt_cache_key")
+			if cacheKey != nil {
+				extraBody["prompt_cache_key"] = cacheKey
+			}
+		} else if sessionID != "" && wantsSessionPromptCacheKey(providerCfg) {
+			extraBody["prompt_cache_key"] = sessionCacheKey(sessionID)
+		}
 
 		_, hasReasoningEffort := mergedOptions["reasoning_effort"]
 		if !hasReasoningEffort && shouldSetEffort {
@@ -1044,8 +1087,17 @@ func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDe
 	return options
 }
 
-// injectOpenrouterSessionID adds session_id to OpenRouter ProviderOptions
-// ExtraBody for sticky routing and upstream session grouping.
+// wantsSessionPromptCacheKey reports whether this provider honors prompt_cache_key.
+func wantsSessionPromptCacheKey(providerCfg config.ProviderConfig) bool {
+	switch strings.ToLower(providerCfg.ID) {
+	case string(catwalk.InferenceProviderMoonshot), string(catwalk.InferenceKimiCoding), "kimi":
+		return true
+	}
+	base := strings.ToLower(providerCfg.BaseURL)
+	return strings.Contains(base, "moonshot.") || strings.Contains(base, "kimi.ai")
+}
+
+// injectOpenrouterSessionID adds a stable session id for sticky routing.
 func injectOpenrouterSessionID(opts fantasy.ProviderOptions, sessionID string) {
 	if o, ok := opts[openrouter.Name].(*openrouter.ProviderOptions); ok {
 		if o.ExtraBody == nil {
@@ -1057,8 +1109,8 @@ func injectOpenrouterSessionID(opts fantasy.ProviderOptions, sessionID string) {
 	}
 }
 
-func mergeCallOptions(model Model, cfg config.ProviderConfig) (fantasy.ProviderOptions, *float64, *float64, *int64, *float64, *float64) {
-	modelOptions := getProviderOptions(model, cfg)
+func mergeCallOptions(model Model, cfg config.ProviderConfig, sessionID string) (fantasy.ProviderOptions, *float64, *float64, *int64, *float64, *float64) {
+	modelOptions := getProviderOptions(model, cfg, sessionID)
 	temp := cmp.Or(model.ModelCfg.Temperature, model.CatwalkCfg.Options.Temperature)
 	topP := cmp.Or(model.ModelCfg.TopP, model.CatwalkCfg.Options.TopP)
 	topK := cmp.Or(model.ModelCfg.TopK, model.CatwalkCfg.Options.TopK)
@@ -2109,7 +2161,7 @@ func (c *coordinator) Summarize(ctx context.Context, sessionID, instructions str
 
 	// Auth failures during summarize flow through fantasy's OnAuthRefresh,
 	// the same path used by regular turns.
-	opts := getProviderOptions(model, providerCfg)
+	opts := getProviderOptions(model, providerCfg, sessionID)
 	injectOpenrouterSessionID(opts, sessionID)
 	err = agent.Summarize(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
 	c.askToSignInAgain(err, model)
@@ -2131,7 +2183,7 @@ func (c *coordinator) SummarizePreview(ctx context.Context, sessionID, instructi
 	if err := c.refreshTokenIfExpired(ctx, providerCfg); err != nil {
 		slog.Error("Failed to refresh OAuth2 token before summarize preview. Proceeding with existing token.", "error", err)
 	}
-	opts := getProviderOptions(model, providerCfg)
+	opts := getProviderOptions(model, providerCfg, sessionID)
 	injectOpenrouterSessionID(opts, sessionID)
 	preview, err := agent.SummarizePreview(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
 	c.askToSignInAgain(err, model)

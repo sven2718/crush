@@ -112,13 +112,13 @@ func TestTitleProviderOptions(t *testing.T) {
 	t.Run("a model without provider_options gets no chat_template_kwargs", func(t *testing.T) {
 		t.Parallel()
 		m := Model{CatwalkCfg: catwalk.Model{ID: "qwen3-32b"}}
-		require.Empty(t, chatTemplateKwargs(t, getProviderOptions(m, providerCfg)))
+		require.Empty(t, chatTemplateKwargs(t, getProviderOptions(m, providerCfg, "")))
 	})
 
 	t.Run("model provider_options survive for openai-compat providers", func(t *testing.T) {
 		t.Parallel()
 		m := Model{CatwalkCfg: catwalk.Model{ID: "qwen3-32b"}, ModelCfg: qwenTitleModelCfg}
-		kwargs := chatTemplateKwargs(t, getProviderOptions(m, providerCfg))
+		kwargs := chatTemplateKwargs(t, getProviderOptions(m, providerCfg, ""))
 		require.Equal(t, false, kwargs["enable_thinking"], "chat_template_kwargs should survive")
 	})
 }
@@ -174,7 +174,7 @@ func TestUserProviderOptions_NoReasoningDefaults(t *testing.T) {
 		t.Parallel()
 		m := Model{CatwalkCfg: catwalk.Model{ID: "gemini-2.0-flash"}}
 		cfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderGemini)}
-		require.NotNil(t, getProviderOptions(m, cfg)[google.Name].(*google.ProviderOptions).ThinkingConfig)
+		require.NotNil(t, getProviderOptions(m, cfg, "")[google.Name].(*google.ProviderOptions).ThinkingConfig)
 		require.Nil(t, userProviderOptions(m, cfg)[google.Name].(*google.ProviderOptions).ThinkingConfig)
 	})
 
@@ -200,7 +200,7 @@ func TestUserProviderOptions_NoReasoningDefaults(t *testing.T) {
 			ModelCfg:   config.SelectedModel{ReasoningEffort: "high"},
 		}
 		cfg := config.ProviderConfig{ID: "openai", Type: catwalk.TypeResponses}
-		require.NotNil(t, getProviderOptions(m, cfg)[openai.Name].(*openai.ResponsesProviderOptions).ReasoningEffort)
+		require.NotNil(t, getProviderOptions(m, cfg, "")[openai.Name].(*openai.ResponsesProviderOptions).ReasoningEffort)
 		got := userProviderOptions(m, cfg)[openai.Name].(*openai.ResponsesProviderOptions)
 		require.Nil(t, got.ReasoningEffort)
 		require.Nil(t, got.ReasoningSummary)
@@ -210,7 +210,7 @@ func TestUserProviderOptions_NoReasoningDefaults(t *testing.T) {
 		t.Parallel()
 		m := Model{CatwalkCfg: catwalk.Model{ID: "gpt-5", Reasoning: reasoning}}
 		cfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderAzure)}
-		require.NotNil(t, getProviderOptions(m, cfg)[azure.Name].(*openai.ResponsesProviderOptions).ReasoningSummary)
+		require.NotNil(t, getProviderOptions(m, cfg, "")[azure.Name].(*openai.ResponsesProviderOptions).ReasoningSummary)
 		require.Nil(t, userProviderOptions(m, cfg)[azure.Name].(*openai.ResponsesProviderOptions).ReasoningSummary)
 	})
 
@@ -218,7 +218,7 @@ func TestUserProviderOptions_NoReasoningDefaults(t *testing.T) {
 		t.Parallel()
 		m := Model{CatwalkCfg: catwalk.Model{ID: "glm-4.6", Reasoning: reasoning}, ModelCfg: qwenTitleModelCfg}
 		cfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderZAI), Type: catwalk.TypeCompletions}
-		require.Contains(t, getProviderOptions(m, cfg)[openaicompat.Name].(*openaicompat.ProviderOptions).ExtraBody, "thinking")
+		require.Contains(t, getProviderOptions(m, cfg, "")[openaicompat.Name].(*openaicompat.ProviderOptions).ExtraBody, "thinking")
 		opts := userProviderOptions(m, cfg)
 		require.NotContains(t, opts[openaicompat.Name].(*openaicompat.ProviderOptions).ExtraBody, "thinking")
 		require.Equal(t, false, chatTemplateKwargs(t, opts)["enable_thinking"])
@@ -231,7 +231,7 @@ func TestUserProviderOptions_NoReasoningDefaults(t *testing.T) {
 			Options: catwalk.ModelOptions{ProviderOptions: map[string]any{"cached_content": "catwalk"}},
 		}}
 		cfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderGemini)}
-		require.Equal(t, "catwalk", getProviderOptions(m, cfg)[google.Name].(*google.ProviderOptions).CachedContent)
+		require.Equal(t, "catwalk", getProviderOptions(m, cfg, "")[google.Name].(*google.ProviderOptions).CachedContent)
 		require.Empty(t, userProviderOptions(m, cfg)[google.Name].(*google.ProviderOptions).CachedContent)
 	})
 
@@ -242,7 +242,7 @@ func TestUserProviderOptions_NoReasoningDefaults(t *testing.T) {
 			ModelCfg:   config.SelectedModel{Think: true},
 		}
 		cfg := config.ProviderConfig{ID: "anthropic", Type: catwalk.TypeMessages}
-		require.NotNil(t, getProviderOptions(m, cfg)[anthropic.Name].(*anthropic.ProviderOptions).Thinking)
+		require.NotNil(t, getProviderOptions(m, cfg, "")[anthropic.Name].(*anthropic.ProviderOptions).Thinking)
 		got := userProviderOptions(m, cfg)[anthropic.Name].(*anthropic.ProviderOptions)
 		require.Nil(t, got.Thinking)
 		require.Nil(t, got.Effort)

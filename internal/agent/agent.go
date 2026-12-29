@@ -1458,6 +1458,12 @@ func (t *cacheMarkedTool) SetProviderOptions(opts fantasy.ProviderOptions) {
 	t.opts = opts
 }
 
+// sessionCacheKey is the opaque routing key shared by affinity headers and
+// provider-native prompt-cache controls.
+func sessionCacheKey(sessionID string) string {
+	return session.HashID(sessionID)
+}
+
 // sessionHeaders returns the HTTP headers we use for cache affinity on
 // every LLM request for a given session: x-session-id and
 // x-session-affinity always, plus the provider's session_affinity_header
@@ -1467,7 +1473,7 @@ func (t *cacheMarkedTool) SetProviderOptions(opts fantasy.ProviderOptions) {
 // We use the session hash instead of the raw UUID so the header value is
 // deterministic and opaque. Every header carries the same hash.
 func sessionHeaders(sessionID, affinityHeader string) map[string]string {
-	hash := session.HashID(sessionID)
+	hash := sessionCacheKey(sessionID)
 	headers := map[string]string{
 		"x-session-id":       hash,
 		"x-session-affinity": hash,

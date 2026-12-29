@@ -581,7 +581,7 @@ func TestGetProviderOptionsReasoningEffort(t *testing.T) {
 			}
 			providerCfg := config.ProviderConfig{ID: "test", Type: tc.providerType}
 
-			opts := getProviderOptions(model, providerCfg)
+			opts := getProviderOptions(model, providerCfg, "")
 
 			raw, ok := opts[anthropic.Name]
 			require.True(t, ok, "options should be keyed under anthropic.Name for type %q", tc.providerType)
@@ -641,7 +641,7 @@ func TestGetProviderOptionsReasoningEffortCustomProvider(t *testing.T) {
 			}
 			providerCfg := config.ProviderConfig{ID: "local", Type: catwalk.Type(providerType)}
 
-			opts := getProviderOptions(model, providerCfg)
+			opts := getProviderOptions(model, providerCfg, "")
 
 			raw, ok := opts[openaicompat.Name]
 			require.True(t, ok, "options should be keyed under openaicompat.Name for type %q", providerType)
@@ -671,7 +671,7 @@ func TestGetProviderOptionsReasoningEffortFallback(t *testing.T) {
 		Type: openaicompat.Name,
 	}
 
-	opts := getProviderOptions(model, providerCfg)
+	opts := getProviderOptions(model, providerCfg, "")
 
 	raw, ok := opts[openaicompat.Name]
 	require.True(t, ok)
@@ -685,6 +685,67 @@ func TestGetProviderOptionsReasoningEffortFallback(t *testing.T) {
 	assert.Equal(t, "enabled", thinking["type"])
 }
 
+func TestGetProviderOptionsPromptCacheKeyMoonshot(t *testing.T) {
+	model := Model{
+		CatwalkCfg: catwalk.Model{ID: "kimi-k2.6"},
+		ModelCfg:   config.SelectedModel{Provider: "kimi", Model: "kimi-k2.6"},
+	}
+	sessionID := "sess-cache-probe"
+
+	t.Run("custom kimi provider id with moonshot base url", func(t *testing.T) {
+		providerCfg := config.ProviderConfig{
+			ID:      "kimi",
+			Type:    openaicompat.Name,
+			BaseURL: "https://api.moonshot.ai/v1",
+		}
+		opts := getProviderOptions(model, providerCfg, sessionID)
+
+		raw, ok := opts[openaicompat.Name]
+		require.True(t, ok)
+		parsed, ok := raw.(*openaicompat.ProviderOptions)
+		require.True(t, ok)
+		assert.Equal(t, sessionCacheKey(sessionID), parsed.ExtraBody["prompt_cache_key"])
+	})
+
+	t.Run("stock moonshot provider id", func(t *testing.T) {
+		providerCfg := config.ProviderConfig{
+			ID:   string(catwalk.InferenceProviderMoonshot),
+			Type: openaicompat.Name,
+		}
+		opts := getProviderOptions(model, providerCfg, sessionID)
+		raw := opts[openaicompat.Name].(*openaicompat.ProviderOptions)
+		assert.Equal(t, sessionCacheKey(sessionID), raw.ExtraBody["prompt_cache_key"])
+	})
+
+	t.Run("unrelated openai-compat host is left alone", func(t *testing.T) {
+		providerCfg := config.ProviderConfig{
+			ID:      "deepseek-v4",
+			Type:    openaicompat.Name,
+			BaseURL: "https://api.deepseek.com/v1",
+		}
+		opts := getProviderOptions(model, providerCfg, sessionID)
+		raw := opts[openaicompat.Name].(*openaicompat.ProviderOptions)
+		_, ok := raw.ExtraBody["prompt_cache_key"]
+		assert.False(t, ok)
+	})
+
+	t.Run("explicit null disables the default", func(t *testing.T) {
+		providerCfg := config.ProviderConfig{
+			ID:   "kimi",
+			Type: openaicompat.Name,
+			ProviderOptions: map[string]any{
+				"prompt_cache_key": nil,
+			},
+		}
+		opts := getProviderOptions(model, providerCfg, sessionID)
+		raw := opts[openaicompat.Name].(*openaicompat.ProviderOptions)
+		// An explicit null drops the key entirely rather than injecting
+		// the session key (or forwarding a JSON null).
+		_, ok := raw.ExtraBody["prompt_cache_key"]
+		assert.False(t, ok)
+	})
+}
+
 func TestGetProviderOptionsTopKExtraBody(t *testing.T) {
 	// "ollama" has a registered discover.Enricher, so it is treated as a
 	// known custom provider speaking openai-compat.
@@ -696,7 +757,7 @@ func TestGetProviderOptionsTopKExtraBody(t *testing.T) {
 			ModelCfg:   config.SelectedModel{Provider: "ollama", TopK: ptr(int64(40))},
 		}
 
-		opts := getProviderOptions(model, knownCustomProviderCfg)
+		opts := getProviderOptions(model, knownCustomProviderCfg, "")
 
 		raw, ok := opts[openaicompat.Name]
 		require.True(t, ok)
@@ -716,7 +777,7 @@ func TestGetProviderOptionsTopKExtraBody(t *testing.T) {
 			ModelCfg: config.SelectedModel{Provider: "ollama"},
 		}
 
-		opts := getProviderOptions(model, knownCustomProviderCfg)
+		opts := getProviderOptions(model, knownCustomProviderCfg, "")
 
 		raw, ok := opts[openaicompat.Name]
 		require.True(t, ok)
@@ -733,7 +794,7 @@ func TestGetProviderOptionsTopKExtraBody(t *testing.T) {
 			ModelCfg:   config.SelectedModel{Provider: "ollama"},
 		}
 
-		opts := getProviderOptions(model, knownCustomProviderCfg)
+		opts := getProviderOptions(model, knownCustomProviderCfg, "")
 
 		raw, ok := opts[openaicompat.Name]
 		require.True(t, ok)
@@ -755,7 +816,7 @@ func TestGetProviderOptionsTopKExtraBody(t *testing.T) {
 			},
 		}
 
-		opts := getProviderOptions(model, knownCustomProviderCfg)
+		opts := getProviderOptions(model, knownCustomProviderCfg, "")
 
 		raw, ok := opts[openaicompat.Name]
 		require.True(t, ok)
@@ -771,7 +832,7 @@ func TestGetProviderOptionsTopKExtraBody(t *testing.T) {
 		}
 		providerCfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderZAI), Type: openaicompat.Name}
 
-		opts := getProviderOptions(model, providerCfg)
+		opts := getProviderOptions(model, providerCfg, "")
 
 		raw, ok := opts[openaicompat.Name]
 		require.True(t, ok)
@@ -793,7 +854,7 @@ func TestGetProviderOptionsMalformedFallback(t *testing.T) {
 	}
 	providerCfg := config.ProviderConfig{ID: "test", Type: "ollama"}
 
-	opts := getProviderOptions(model, providerCfg)
+	opts := getProviderOptions(model, providerCfg, "")
 
 	raw, ok := opts[openaicompat.Name]
 	require.True(t, ok, "malformed provider_options should still fall back to top_k")
