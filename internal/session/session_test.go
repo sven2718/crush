@@ -49,6 +49,53 @@ func TestEstimatedUsageStateSurvivesFetchModifySave(t *testing.T) {
 	require.True(t, refetched.EstimatedUsage)
 }
 
+func TestAddUsageAppliesCostAndModelDeltasAtomically(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	t.Cleanup(func() { require.NoError(t, db.Release(dataDir)) })
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	svc := NewService(db.New(conn), conn)
+	created, err := svc.Create(t.Context(), "usage")
+	require.NoError(t, err)
+
+	key := ModelUsageKey(ModelUsageRoleSubAgent, "anthropic", "model")
+	updated, err := svc.AddUsage(t.Context(), created.ID, 1.25, map[string]*ModelUsage{
+		key: {
+			Provider: "anthropic", Model: "model", Role: ModelUsageRoleSubAgent,
+			InputTokens: 10, OutputTokens: 4, Cost: 1.25, FirstUsed: 20, LastUsed: 20,
+		},
+	})
+	require.NoError(t, err)
+	require.InDelta(t, 1.25, updated.Cost, 0)
+	require.Equal(t, int64(10), updated.ModelUsage[key].InputTokens)
+
+	updated, err = svc.AddUsage(t.Context(), created.ID, 0.75, map[string]*ModelUsage{
+		key: {
+			Provider: "anthropic", Model: "model", Role: ModelUsageRoleSubAgent,
+			InputTokens: 5, OutputTokens: 2, CacheReadTokens: 7, Cost: 0.75,
+			FirstUsed: 10, LastUsed: 30,
+		},
+	})
+	require.NoError(t, err)
+	require.InDelta(t, 2, updated.Cost, 0)
+	require.Equal(t, int64(15), updated.ModelUsage[key].InputTokens)
+	require.Equal(t, int64(6), updated.ModelUsage[key].OutputTokens)
+	require.Equal(t, int64(7), updated.ModelUsage[key].CacheReadTokens)
+	require.Equal(t, int64(10), updated.ModelUsage[key].FirstUsed)
+	require.Equal(t, int64(30), updated.ModelUsage[key].LastUsed)
+
+	_, err = svc.AddUsage(t.Context(), created.ID, 100, map[string]*ModelUsage{key: nil})
+	require.Error(t, err)
+	fetched, err := svc.Get(t.Context(), created.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 2, fetched.Cost, 0, "failed delta must not change cost")
+	require.Equal(t, int64(15), fetched.ModelUsage[key].InputTokens)
+
+	_, err = svc.AddUsage(t.Context(), "missing", 1, nil)
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
 func TestSessionChannelPersists(t *testing.T) {
 	t.Parallel()
 	dataDir := t.TempDir()
@@ -72,6 +119,33 @@ func TestSessionChannelPersists(t *testing.T) {
 	fetched, err := sessions.Get(t.Context(), created.ID)
 	require.NoError(t, err)
 	require.Equal(t, "signal", fetched.Channel)
+}
+
+func TestSystemPromptSnapshotPersistsAndForks(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	t.Cleanup(func() {
+		require.NoError(t, db.Release(dataDir))
+	})
+
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	sessions := NewService(db.New(conn), conn)
+
+	created, err := sessions.Create(t.Context(), "append only")
+	require.NoError(t, err)
+	created.SystemPrompt = "exact initial prompt"
+	saved, err := sessions.Save(t.Context(), created)
+	require.NoError(t, err)
+	require.Equal(t, "exact initial prompt", saved.SystemPrompt)
+
+	fetched, err := sessions.Get(t.Context(), created.ID)
+	require.NoError(t, err)
+	require.Equal(t, "exact initial prompt", fetched.SystemPrompt)
+
+	forked, err := sessions.Fork(t.Context(), created.ID, "fork", "")
+	require.NoError(t, err)
+	require.Equal(t, "exact initial prompt", forked.SystemPrompt)
 }
 
 // TestRenameOnlyChangesTitle verifies that Rename returns the stored session

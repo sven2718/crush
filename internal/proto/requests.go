@@ -175,6 +175,16 @@ type FileTrackerReadRequest struct {
 	Path      string `json:"path"`
 }
 
+// ForkSessionRequest represents a request to fork an existing session.
+// SourceSessionID lives in the URL; the body carries the optional new
+// title and an optional fork point.  FromMessageID, when set, stops the
+// copy after that message so the fork rewinds to an earlier turn; empty
+// copies the whole history.
+type ForkSessionRequest struct {
+	Title         string `json:"title,omitempty"`
+	FromMessageID string `json:"from_message_id,omitempty"`
+}
+
 // MCPNameRequest represents a request targeting a named MCP server.
 type MCPNameRequest struct {
 	Name string `json:"name"`

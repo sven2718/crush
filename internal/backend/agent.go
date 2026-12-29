@@ -447,6 +447,22 @@ func (b *Backend) DiscardSummarizeSession(ctx context.Context, workspaceID, sess
 	return coord.DiscardSummarize(ctx, sessionID, checkpointID)
 }
 
+// GenerateTitleSession asks the small model to refresh a session's
+// title.  Used post-fork to replace the "Fork of <source>"
+// placeholder with a fresh summary of the conversation.
+func (b *Backend) GenerateTitleSession(ctx context.Context, workspaceID, sessionID string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+
+	if ws.AgentCoordinator == nil {
+		return ErrAgentNotInitialized
+	}
+
+	return ws.AgentCoordinator.ResampleTitle(ctx, sessionID)
+}
+
 // QueuedPrompts returns the number of queued prompts for the session.
 func (b *Backend) QueuedPrompts(workspaceID, sessionID string) (int, error) {
 	ws, err := b.GetWorkspace(workspaceID)

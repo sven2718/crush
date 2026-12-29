@@ -597,6 +597,46 @@ func (c *controllerV1) handlePostWorkspaceSessions(w http.ResponseWriter, r *htt
 	jsonEncode(w, out)
 }
 
+// handlePostWorkspaceSessionFork forks an existing session into a new
+// top-level session that contains a copy of the source's message
+// history.  The source ID lives in the URL; the body carries an
+// optional new title.
+//
+//	@Summary		Fork session
+//	@Tags			sessions
+//	@Accept			json
+//	@Produce		json
+//	@Param			id		path		string						true	"Workspace ID"
+//	@Param			sid		path		string						true	"Source session ID"
+//	@Param			request	body		proto.ForkSessionRequest	false	"Optional new title"
+//	@Success		200		{object}	proto.Session
+//	@Failure		400		{object}	proto.Error
+//	@Failure		404		{object}	proto.Error
+//	@Failure		500		{object}	proto.Error
+//	@Router			/workspaces/{id}/sessions/{sid}/fork [post]
+func (c *controllerV1) handlePostWorkspaceSessionFork(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sid := r.PathValue("sid")
+
+	// Empty body is OK: callers may omit a custom title and let the
+	// service synthesize "Fork of <source>".
+	var args proto.ForkSessionRequest
+	if r.ContentLength > 0 {
+		if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
+			c.server.logError(r, "Failed to decode request", "error", err)
+			jsonError(w, http.StatusBadRequest, "failed to decode request")
+			return
+		}
+	}
+
+	sess, err := c.backend.ForkSession(r.Context(), id, sid, args.Title, args.FromMessageID)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, sessionToProto(sess))
+}
+
 // handleGetWorkspaceSession returns a single session.
 func (c *controllerV1) handleGetWorkspaceSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -1034,6 +1074,28 @@ func (c *controllerV1) handleDeleteWorkspaceAgentSessionSummarizePreview(w http.
 // handleDeleteWorkspaceAgentSessionSummarize undoes a session compaction.
 func (c *controllerV1) handleDeleteWorkspaceAgentSessionSummarize(w http.ResponseWriter, r *http.Request) {
 	if err := c.backend.RestoreSummarizeSession(r.Context(), r.PathValue("id"), r.PathValue("sid")); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handlePostWorkspaceAgentSessionGenerateTitle re-renders a session's
+// title via the small model.  Used by the fork flow so the new
+// session lands with a useful summary instead of "Fork of X".
+//
+//	@Summary		Generate session title
+//	@Tags			agent
+//	@Param			id	path	string	true	"Workspace ID"
+//	@Param			sid	path	string	true	"Session ID"
+//	@Success		200
+//	@Failure		404	{object}	proto.Error
+//	@Failure		500	{object}	proto.Error
+//	@Router			/workspaces/{id}/agent/sessions/{sid}/generate-title [post]
+func (c *controllerV1) handlePostWorkspaceAgentSessionGenerateTitle(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sid := r.PathValue("sid")
+	if err := c.backend.GenerateTitleSession(r.Context(), id, sid); err != nil {
 		c.handleError(w, r, err)
 		return
 	}

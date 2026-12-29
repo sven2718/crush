@@ -2997,6 +2997,39 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			m.loadSession(msg.SessionID),
 		))
 		m.dialog.CloseDialog(dialog.CommandsID)
+	case dialog.ActionForkSession:
+		// Forking branches the active conversation: the user keeps
+		// the source intact, the new session inherits the history up
+		// to the chosen fork point (FromMessageID; empty = whole
+		// history), and we immediately switch the chat view to the
+		// fork so further input lands there.  Refusing to fork while
+		// the agent is busy mirrors the new-session/summarize gates
+		// because the running agent still holds a reference to the
+		// source session and we don't want to silently strand it.
+		if m.isAgentBusy() {
+			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before forking the session..."))
+			break
+		}
+		if msg.SessionID == "" {
+			cmds = append(cmds, util.ReportWarn("No active session to fork."))
+			m.dialog.CloseDialog(dialog.ForkID)
+			break
+		}
+		forked, err := m.com.Workspace.ForkSession(context.Background(), msg.SessionID, "", msg.FromMessageID)
+		if err != nil {
+			cmds = append(cmds, util.ReportError(err))
+			m.dialog.CloseDialog(dialog.ForkID)
+			break
+		}
+		m.session = &forked
+		m.setState(uiChat, m.focus)
+		cmds = append(cmds, m.loadSession(forked.ID))
+		// Title generation is deferred: the "Fork of X" placeholder
+		// sticks around until the user types their first prompt in
+		// the fork, at which point that prompt is used (rather than
+		// the last pre-fork message) to generate a fresh title.
+		cmds = append(cmds, util.CmdHandler(util.NewInfoMsg("Forked session into "+forked.Title)))
+		m.dialog.CloseDialog(dialog.ForkID)
 	case dialog.ActionToggleHelp:
 		m.status.ToggleHelp()
 		m.dialog.CloseDialog(dialog.CommandsID)
@@ -6782,6 +6815,10 @@ func (m *UI) openDialog(id string) tea.Cmd {
 		if cmd := m.openReasoningDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case dialog.ForkID:
+		if cmd := m.openForkDialog(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case dialog.NotificationsID:
 		if cmd := m.openNotificationsDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -6932,6 +6969,35 @@ func (m *UI) openReasoningDialog() tea.Cmd {
 	}
 
 	m.dialog.OpenDialog(reasoningDialog)
+	return nil
+}
+
+// openForkDialog opens the fork-point picker.  Forking always targets
+// the active session, so it refuses to open without one; and because
+// the picker snapshots the message history (and the actual fork mutates
+// session state), it mirrors the other session-mutating commands by
+// refusing while the agent is busy.
+func (m *UI) openForkDialog() tea.Cmd {
+	if m.dialog.ContainsDialog(dialog.ForkID) {
+		m.dialog.BringToFront(dialog.ForkID)
+		return nil
+	}
+	if m.session == nil {
+		return util.ReportWarn("No active session to fork.")
+	}
+	if m.isAgentBusy() {
+		return util.ReportWarn("Agent is busy, please wait before forking the session...")
+	}
+	if m.session.MessageCount == 0 {
+		return util.ReportWarn("Nothing to fork yet.")
+	}
+
+	forkDialog, err := dialog.NewFork(m.com, m.session.ID)
+	if err != nil {
+		return util.ReportError(err)
+	}
+
+	m.dialog.OpenDialog(forkDialog)
 	return nil
 }
 

@@ -166,6 +166,7 @@ type Service interface {
 	Create(ctx context.Context, title string) (Session, error)
 	CreateTitleSession(ctx context.Context, parentSessionID string) (Session, error)
 	CreateTaskSession(ctx context.Context, toolCallID, parentSessionID, title string) (Session, error)
+	Fork(ctx context.Context, sourceID, title, lastMessageID string) (Session, error)
 	Get(ctx context.Context, id string) (Session, error)
 	GetLast(ctx context.Context) (Session, error)
 	List(ctx context.Context) ([]Session, error)
@@ -272,6 +273,186 @@ func (s *service) CreateTitleSession(ctx context.Context, parentSessionID string
 	session := s.fromDBItem(dbSession)
 	s.Publish(pubsub.CreatedEvent, session)
 	return session, nil
+}
+
+// Fork copies an existing session into a new top-level session that
+// holds an independent duplicate of the source's message history.  The
+// new session's parent_session_id is left NULL so it shows up in the
+// regular session list (overloading parent_session_id for "forked from"
+// would hide the fork because ListSessions filters non-NULL parents).
+//
+// lastMessageID selects the fork point: when non-empty, the copy stops
+// after the message with that ID and the rest of the source's history
+// is dropped, so the fork rewinds to an earlier turn.  An empty
+// lastMessageID (the CLI / whole-history default) copies everything.
+// A non-empty ID that isn't present in the source is treated as
+// "copy everything" rather than an error: the source is the source of
+// truth, and a stale ID from a racing client should not fail the fork.
+//
+// The copy is done in a single transaction.  Each message is inserted
+// with a fresh UUID but the source's original created_at/updated_at
+// timestamps are preserved verbatim so List/order semantics behave
+// exactly like the source.  Going through the generated CreateMessage
+// helper would stamp `strftime('%s','now')` for both timestamps, which
+// collapses any sessions older than one wall-clock second to identical
+// created_at values and breaks the ASC ordering ListMessagesBySession
+// relies on.
+//
+// Tool-call IDs that live inside the `parts` JSON are message-local
+// strings (not foreign keys), so copying the bytes verbatim is safe and
+// matched ToolCall/ToolResult pairs stay consistent in the fork.  The
+// source's summary_message_id is rebound through the old->new id map
+// when present.  We deliberately skip per-session caches like
+// `read_files` and `files` (history snapshots): forks frequently want
+// to take a different exploratory path, so forcing the agent to
+// re-read files in the new session is the safer default.
+func (s *service) Fork(ctx context.Context, sourceID, title, lastMessageID string) (Session, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Session{}, fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	qtx := s.q.WithTx(tx)
+
+	src, err := qtx.GetSessionByID(ctx, sourceID)
+	if err != nil {
+		return Session{}, fmt.Errorf("loading source session: %w", err)
+	}
+
+	if title == "" {
+		title = "Fork of " + src.Title
+	}
+
+	newID := uuid.New().String()
+	if _, err := qtx.CreateSession(ctx, db.CreateSessionParams{
+		ID:    newID,
+		Title: title,
+	}); err != nil {
+		return Session{}, fmt.Errorf("creating fork session: %w", err)
+	}
+
+	srcMsgs, err := qtx.ListMessagesBySession(ctx, sourceID)
+	if err != nil {
+		return Session{}, fmt.Errorf("listing source messages: %w", err)
+	}
+
+	// Truncate at the fork point.  ListMessagesBySession returns rows in
+	// created_at ASC order, so slicing through the matched index keeps the
+	// chronological prefix and drops the tail.  A missing ID falls through
+	// to "copy everything" (see the doc comment).
+	if lastMessageID != "" {
+		for i, m := range srcMsgs {
+			if m.ID == lastMessageID {
+				srcMsgs = srcMsgs[:i+1]
+				break
+			}
+		}
+	}
+
+	// Pre-compute new message IDs so we can rebind the source's
+	// summary_message_id to the corresponding fork-side message after
+	// inserts complete.  Building the map from the (possibly truncated)
+	// kept slice means a summary that lived past the fork point is simply
+	// absent here, so the rebind below leaves summary_message_id NULL
+	// rather than dangling.
+	idMap := make(map[string]string, len(srcMsgs))
+	for _, m := range srcMsgs {
+		idMap[m.ID] = uuid.New().String()
+	}
+
+	// Raw INSERT preserves the source timestamps; the generated
+	// CreateMessage hardcodes strftime('%s','now') and would clobber
+	// them.  message_count is maintained automatically by the
+	// update_session_message_count_on_insert trigger.
+	const insertCopiedMessage = `
+INSERT INTO messages (
+    id, session_id, role, parts, model, provider, is_summary_message,
+    created_at, updated_at, finished_at,
+    input_tokens, output_tokens, reasoning_tokens,
+    cache_creation_tokens, cache_read_tokens, cost
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	for _, m := range srcMsgs {
+		if _, err := tx.ExecContext(ctx, insertCopiedMessage,
+			idMap[m.ID],
+			newID,
+			m.Role,
+			m.Parts,
+			m.Model,
+			m.Provider,
+			m.IsSummaryMessage,
+			m.CreatedAt,
+			m.UpdatedAt,
+			m.FinishedAt,
+			m.InputTokens,
+			m.OutputTokens,
+			m.ReasoningTokens,
+			m.CacheCreationTokens,
+			m.CacheReadTokens,
+			m.Cost,
+		); err != nil {
+			return Session{}, fmt.Errorf("copying message %s: %w", m.ID, err)
+		}
+	}
+
+	var summaryRef, summaryCutRef, prevSummaryRef, prevSummaryCutRef sql.NullString
+	rebind := func(id sql.NullString) sql.NullString {
+		if id.Valid {
+			if rebound, ok := idMap[id.String]; ok {
+				return sql.NullString{String: rebound, Valid: true}
+			}
+		}
+		return sql.NullString{}
+	}
+	summaryRef = rebind(src.SummaryMessageID)
+	summaryCutRef = rebind(src.SummaryCutMessageID)
+	prevSummaryRef = rebind(src.PrevSummaryMessageID)
+	prevSummaryCutRef = rebind(src.PrevSummaryCutMessageID)
+
+	// Note: CreateSession above already persisted `title` for the
+	// new row; UpdateSession no longer writes the title column (see
+	// internal/db/sql/sessions.sql) so we just copy the rest of the
+	// source's usage/cost/todos/etc. here.  The trailing RETURNING *
+	// hands back the row with the title we set in CreateSession.
+	final, err := qtx.UpdateSession(ctx, db.UpdateSessionParams{
+		ID:                      newID,
+		PromptTokens:            src.PromptTokens,
+		CompletionTokens:        src.CompletionTokens,
+		SummaryMessageID:        summaryRef,
+		SummaryCutMessageID:     summaryCutRef,
+		PrevSummaryMessageID:    prevSummaryRef,
+		PrevSummaryCutMessageID: prevSummaryCutRef,
+		Cost:                    src.Cost,
+		Todos:                   src.Todos,
+		SelectedModels:          src.SelectedModels,
+		ModelUsage:              src.ModelUsage,
+		LoadedSkills:            src.LoadedSkills,
+		GitStatus:               src.GitStatus,
+		SystemPrompt:            src.SystemPrompt,
+	})
+	if err != nil {
+		return Session{}, fmt.Errorf("finalizing fork session: %w", err)
+	}
+	turnContext, err := qtx.GetSessionTurnContext(ctx, src.ID)
+	if err != nil {
+		return Session{}, fmt.Errorf("reading turn context: %w", err)
+	}
+	if err := qtx.SaveSessionTurnContext(ctx, db.SaveSessionTurnContextParams{
+		ID:              newID,
+		LastModelConfig: turnContext.LastModelConfig,
+		LastGitStatus:   turnContext.LastGitStatus,
+	}); err != nil {
+		return Session{}, fmt.Errorf("copying turn context: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Session{}, fmt.Errorf("committing fork: %w", err)
+	}
+
+	forked := s.fromDBItem(final)
+	s.Publish(pubsub.CreatedEvent, forked)
+	event.SessionCreated()
+	return forked, nil
 }
 
 func (s *service) Delete(ctx context.Context, id string) error {
@@ -481,11 +662,74 @@ func (s *service) SaveCheckpoint(ctx context.Context, session Session) (Session,
 }
 
 func (s *service) AddCost(ctx context.Context, id string, cost float64) (Session, error) {
-	dbSession, err := s.q.AddSessionCost(ctx, db.AddSessionCostParams{ID: id, Cost: cost})
+	return s.AddUsage(ctx, id, cost, nil)
+}
+
+// AddUsage applies usage deltas inside one SQLite transaction. Cost is the
+// parent-session cost delta; each ModelUsage value contributes its counters,
+// timestamps, and Cost to the existing entry with the same map key. Nil
+// entries are rejected. No state is mutated if a read, merge, marshal, or
+// write fails.
+func (s *service) AddUsage(ctx context.Context, id string, cost float64, usage map[string]*ModelUsage) (Session, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Session{}, fmt.Errorf("beginning usage transaction: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	qtx := s.q.WithTx(tx)
+
+	row, err := qtx.GetSessionByID(ctx, id)
 	if err != nil {
 		return Session{}, notFound(err)
 	}
-	return s.publishUpdated(dbSession), nil
+	current, err := unmarshalModelUsage(row.ModelUsage.String)
+	if err != nil {
+		return Session{}, fmt.Errorf("decoding model usage: %w", err)
+	}
+	if len(usage) > 0 && current == nil {
+		current = make(map[string]*ModelUsage, len(usage))
+	}
+	for key, delta := range usage {
+		if delta == nil {
+			return Session{}, fmt.Errorf("nil model usage delta for %q", key)
+		}
+		dst := current[key]
+		if dst == nil {
+			copy := *delta
+			current[key] = &copy
+			continue
+		}
+		dst.Provider = delta.Provider
+		dst.Model = delta.Model
+		dst.Role = delta.Role
+		dst.InputTokens += delta.InputTokens
+		dst.OutputTokens += delta.OutputTokens
+		dst.CacheCreationTokens += delta.CacheCreationTokens
+		dst.CacheReadTokens += delta.CacheReadTokens
+		dst.ReasoningTokens += delta.ReasoningTokens
+		dst.Cost += delta.Cost
+		if dst.FirstUsed == 0 || (delta.FirstUsed != 0 && delta.FirstUsed < dst.FirstUsed) {
+			dst.FirstUsed = delta.FirstUsed
+		}
+		dst.LastUsed = max(dst.LastUsed, delta.LastUsed)
+	}
+	usageJSON, err := marshalModelUsage(current)
+	if err != nil {
+		return Session{}, fmt.Errorf("encoding model usage: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE sessions SET cost = cost + ?, model_usage = ? WHERE id = ?`,
+		cost, nullString(usageJSON), id); err != nil {
+		return Session{}, fmt.Errorf("updating session usage: %w", err)
+	}
+	row, err = qtx.GetSessionByID(ctx, id)
+	if err != nil {
+		return Session{}, fmt.Errorf("reloading updated session: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Session{}, fmt.Errorf("committing usage transaction: %w", err)
+	}
+	return s.publishUpdated(row), nil
 }
 
 // publishUpdated announces an updated row and returns it as a Session.

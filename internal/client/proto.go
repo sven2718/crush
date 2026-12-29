@@ -842,6 +842,21 @@ func (c *Client) AgentRestoreSummarizeSession(ctx context.Context, id string, se
 	return nil
 }
 
+// AgentGenerateTitleSession asks the server to re-render the
+// session's title using the small model.  Used post-fork to upgrade
+// the "Fork of X" placeholder.
+func (c *Client) AgentGenerateTitleSession(ctx context.Context, id string, sessionID string) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/generate-title", id, sessionID), nil, nil, nil)
+	if err != nil {
+		return fmt.Errorf("failed to generate session title: %w", err)
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode != http.StatusOK {
+		return fmt.Errorf("failed to generate session title: status code %d", rsp.StatusCode)
+	}
+	return nil
+}
+
 // InitiateAgentProcessing triggers agent initialization on the server.
 func (c *Client) InitiateAgentProcessing(ctx context.Context, id string, interactive bool) error {
 	body := jsonBody(proto.AgentInitRequest{Interactive: interactive})
@@ -988,6 +1003,26 @@ func (c *Client) CreateSession(ctx context.Context, id string, title string) (*p
 	defer rsp.Body.Close()
 	if err := checkStatus(rsp); err != nil {
 		return nil, fmt.Errorf("failed to create session: %w", err)
+	}
+	var sess proto.Session
+	if err := json.NewDecoder(rsp.Body).Decode(&sess); err != nil {
+		return nil, fmt.Errorf("failed to decode session: %w", err)
+	}
+	return &sess, nil
+}
+
+// ForkSession copies an existing session into a new top-level session
+// on the server side.  Title may be empty; the server will derive
+// "Fork of <source>" when it is.  lastMessageID selects the fork point
+// (empty = whole history); see session.Service.Fork.
+func (c *Client) ForkSession(ctx context.Context, id, sourceSessionID, title, lastMessageID string) (*proto.Session, error) {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/fork", id, sourceSessionID), nil, jsonBody(proto.ForkSessionRequest{Title: title, FromMessageID: lastMessageID}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return nil, fmt.Errorf("failed to fork session: %w", err)
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("failed to fork session: status code %d", rsp.StatusCode)
 	}
 	var sess proto.Session
 	if err := json.NewDecoder(rsp.Body).Decode(&sess); err != nil {

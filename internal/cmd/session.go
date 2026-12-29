@@ -48,6 +48,7 @@ var (
 	sessionLastJSON   bool
 	sessionDeleteJSON bool
 	sessionRenameJSON bool
+	sessionForkJSON   bool
 )
 
 var sessionListCmd = &cobra.Command{
@@ -90,6 +91,14 @@ var sessionRenameCmd = &cobra.Command{
 	RunE:  runSessionRename,
 }
 
+var sessionForkCmd = &cobra.Command{
+	Use:   "fork <id> [title]",
+	Short: "Fork a session",
+	Long:  "Fork an existing session into a new top-level session that contains a copy of its message history. ID can be a UUID, full hash, or hash prefix. The new session's title defaults to \"Fork of <source title>\" if no title is given.",
+	Args:  cobra.MinimumNArgs(1),
+	RunE:  runSessionFork,
+}
+
 var sessionVacuumCmd = &cobra.Command{
 	Use:   "vacuum",
 	Short: "Shrink the project's database",
@@ -109,11 +118,13 @@ func init() {
 	sessionLastCmd.Flags().BoolVar(&sessionLastJSON, "json", false, "output in JSON format")
 	sessionDeleteCmd.Flags().BoolVar(&sessionDeleteJSON, "json", false, "output in JSON format")
 	sessionRenameCmd.Flags().BoolVar(&sessionRenameJSON, "json", false, "output in JSON format")
+	sessionForkCmd.Flags().BoolVar(&sessionForkJSON, "json", false, "output in JSON format")
 	sessionCmd.AddCommand(sessionListCmd)
 	sessionCmd.AddCommand(sessionShowCmd)
 	sessionCmd.AddCommand(sessionLastCmd)
 	sessionCmd.AddCommand(sessionDeleteCmd)
 	sessionCmd.AddCommand(sessionRenameCmd)
+	sessionCmd.AddCommand(sessionForkCmd)
 	sessionCmd.AddCommand(sessionVacuumCmd)
 }
 
@@ -124,6 +135,7 @@ type sessionStore interface {
 	sessionFinder
 	DeleteSession(ctx context.Context, id string) error
 	RenameSession(ctx context.Context, id, title string) (session.Session, error)
+	ForkSession(ctx context.Context, sourceID, title, lastMessageID string) (session.Session, error)
 	ListMessages(ctx context.Context, sessionID string) ([]message.Message, error)
 	Config() *config.Config
 }
@@ -155,6 +167,10 @@ func (s localSessionStore) DeleteSession(ctx context.Context, id string) error {
 
 func (s localSessionStore) RenameSession(ctx context.Context, id, title string) (session.Session, error) {
 	return s.sessions.Rename(ctx, id, title)
+}
+
+func (s localSessionStore) ForkSession(ctx context.Context, sourceID, title, lastMessageID string) (session.Session, error) {
+	return s.sessions.Fork(ctx, sourceID, title, lastMessageID)
 }
 
 func (s localSessionStore) ListMessages(ctx context.Context, sessionID string) ([]message.Message, error) {
@@ -496,6 +512,56 @@ func runSessionRename(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Fprintf(out, "Renamed session %s to %q\n", session.HashID(sess.ID)[:12], newTitle)
+	return nil
+}
+
+func runSessionFork(cmd *cobra.Command, args []string) error {
+	event.SetNonInteractive(true)
+
+	ctx, svc, cleanup, err := sessionSetup(cmd)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	src, err := resolveSessionID(ctx, svc, args[0])
+	if err != nil {
+		return err
+	}
+
+	// Optional title: any positional args beyond the source ID join
+	// into a single title string, matching the rename command's UX.
+	var newTitle string
+	if len(args) > 1 {
+		newTitle = strings.Join(args[1:], " ")
+	}
+
+	// The CLI always forks the whole history; the per-turn fork point is
+	// a TUI affordance (see internal/ui/dialog/fork.go).  Empty
+	// lastMessageID means "copy everything".
+	forked, err := svc.ForkSession(ctx, src.ID, newTitle, "")
+	if err != nil {
+		return fmt.Errorf("failed to fork session: %w", err)
+	}
+
+	out := cmd.OutOrStdout()
+	if sessionForkJSON {
+		enc := json.NewEncoder(out)
+		enc.SetEscapeHTML(false)
+		return enc.Encode(sessionMutationResult{
+			ID:       session.HashID(forked.ID),
+			UUID:     forked.ID,
+			Title:    forked.Title,
+			Forked:   true,
+			SourceID: session.HashID(src.ID),
+		})
+	}
+
+	fmt.Fprintf(out, "Forked session %s into %s %q\n",
+		session.HashID(src.ID)[:12],
+		session.HashID(forked.ID)[:12],
+		forked.Title,
+	)
 	return nil
 }
 

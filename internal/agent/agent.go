@@ -990,7 +990,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 
 	// Generate title from the first real (non-shell) user prompt in the
 	// background; Run must not wait on it. CancelAll stops it.
-	if !hasUserTextMessage(msgs) {
+	if !hasUserTextMessage(msgs) || strings.HasPrefix(currentSession.Title, "Fork of ") {
 		titleCtx, endTitle := a.titles.begin(ctx)
 		go func() {
 			defer endTitle()

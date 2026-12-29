@@ -140,6 +140,11 @@ type AgentModel struct {
 type Workspace interface {
 	// Sessions
 	CreateSession(ctx context.Context, title string) (session.Session, error)
+	// ForkSession copies a session into a new top-level session.
+	// lastMessageID selects the fork point: the copy stops after that
+	// message and drops the rest.  Empty means copy the whole history.
+	// See session.Service.Fork for the full semantics.
+	ForkSession(ctx context.Context, sourceID, title, lastMessageID string) (session.Session, error)
 	GetSession(ctx context.Context, sessionID string) (session.Session, error)
 	ListSessions(ctx context.Context) ([]session.Session, error)
 	RenameSession(ctx context.Context, sessionID, title string) (session.Session, error)
@@ -205,6 +210,10 @@ type Workspace interface {
 	AgentSummarizePreview(ctx context.Context, sessionID, instructions string) (compaction.Preview, error)
 	AgentConfirmSummarize(ctx context.Context, sessionID string, preview compaction.Preview) error
 	AgentDiscardSummarize(ctx context.Context, sessionID, checkpointID string) error
+	// AgentGenerateTitle re-runs the small-model title pass for an
+	// existing session. Used by the fork flow to upgrade the
+	// "Fork of <source>" placeholder into something descriptive.
+	AgentGenerateTitle(ctx context.Context, sessionID string) error
 	UpdateAgentModel(ctx context.Context) error
 	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error
 	// AgentSessionStatus reports whether a session is busy and the model

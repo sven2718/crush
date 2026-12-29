@@ -285,6 +285,14 @@ func (w *ClientWorkspace) CreateSession(ctx context.Context, title string) (sess
 	return protoToSession(*sess), nil
 }
 
+func (w *ClientWorkspace) ForkSession(ctx context.Context, sourceID, title, lastMessageID string) (session.Session, error) {
+	sess, err := w.client.ForkSession(ctx, w.workspaceID(), sourceID, title, lastMessageID)
+	if err != nil {
+		return session.Session{}, err
+	}
+	return protoToSession(*sess), nil
+}
+
 func (w *ClientWorkspace) GetSession(ctx context.Context, sessionID string) (session.Session, error) {
 	sess, err := w.client.GetSession(ctx, w.workspaceID(), sessionID)
 	if err != nil {
@@ -632,6 +640,10 @@ func (w *ClientWorkspace) AgentRestoreSummarize(ctx context.Context, sessionID s
 
 func (w *ClientWorkspace) AgentSummarize(ctx context.Context, sessionID, instructions string) error {
 	return w.client.AgentSummarizeSession(ctx, w.workspaceID(), sessionID, instructions)
+}
+
+func (w *ClientWorkspace) AgentGenerateTitle(ctx context.Context, sessionID string) error {
+	return w.client.AgentGenerateTitleSession(ctx, w.workspaceID(), sessionID)
 }
 
 func (w *ClientWorkspace) UpdateAgentModel(ctx context.Context) error {

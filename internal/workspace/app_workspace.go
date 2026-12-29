@@ -55,6 +55,10 @@ func (w *AppWorkspace) CreateSession(ctx context.Context, title string) (session
 	return w.app.CreateSession(ctx, title)
 }
 
+func (w *AppWorkspace) ForkSession(ctx context.Context, sourceID, title, lastMessageID string) (session.Session, error) {
+	return w.app.Sessions.Fork(ctx, sourceID, title, lastMessageID)
+}
+
 func (w *AppWorkspace) GetSession(ctx context.Context, sessionID string) (session.Session, error) {
 	return w.app.Sessions.Get(ctx, sessionID)
 }
@@ -307,6 +311,13 @@ func (w *AppWorkspace) AgentSummarize(ctx context.Context, sessionID, instructio
 		return errors.New("agent coordinator not initialized")
 	}
 	return w.app.Agent().Summarize(ctx, sessionID, instructions)
+}
+
+func (w *AppWorkspace) AgentGenerateTitle(ctx context.Context, sessionID string) error {
+	if w.app.AgentCoordinator == nil {
+		return errors.New("agent coordinator not initialized")
+	}
+	return w.app.AgentCoordinator.ResampleTitle(ctx, sessionID)
 }
 
 func (w *AppWorkspace) UpdateAgentModel(ctx context.Context) error {

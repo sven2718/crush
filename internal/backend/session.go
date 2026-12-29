@@ -21,6 +21,19 @@ func (b *Backend) CreateSession(ctx context.Context, workspaceID, title string) 
 	return ws.CreateSession(ctx, title)
 }
 
+// ForkSession copies an existing session and its messages into a new
+// top-level session.  Title may be empty, in which case the service
+// derives "Fork of <source title>".  lastMessageID selects the fork
+// point (empty = whole history); see session.Service.Fork.
+func (b *Backend) ForkSession(ctx context.Context, workspaceID, sourceID, title, lastMessageID string) (session.Session, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return session.Session{}, err
+	}
+
+	return ws.Sessions.Fork(ctx, sourceID, title, lastMessageID)
+}
+
 // GetSession retrieves a session by workspace and session ID.
 func (b *Backend) GetSession(ctx context.Context, workspaceID, sessionID string) (session.Session, error) {
 	ws, err := b.GetWorkspace(workspaceID)

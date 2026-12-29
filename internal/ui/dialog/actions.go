@@ -114,6 +114,23 @@ type (
 	ActionRestoreSummarize struct {
 		SessionID string
 	}
+	// ActionRetryLast resumes the active session's failed turn: the
+	// agent re-runs from persisted history without a new user message.
+	// Only offered when the session's last turn ended in an error
+	// state (see UI.lastTurnErrored).
+	ActionRetryLast struct {
+		SessionID string
+	}
+	// ActionForkSession copies the active session into a new top-level
+	// session so the user can branch the conversation without
+	// disturbing the source.  SessionID is the source session.
+	// FromMessageID is the chosen fork point (the last message to keep);
+	// empty forks the whole history.  The fork-point picker
+	// (internal/ui/dialog/fork.go) supplies it.
+	ActionForkSession struct {
+		SessionID     string
+		FromMessageID string
+	}
 
 	// ActionPreviewSummarize writes a checkpoint without adopting it, so the
 	// user can read what would be kept before the session gives up the text it

@@ -187,6 +187,7 @@ type Coordinator interface {
 	// SessionModel reports the model a session runs on.
 	SessionModel(ctx context.Context, sessionID string) (Model, error)
 	GenerateTitle(ctx context.Context, sessionID, prompt string)
+	ResampleTitle(ctx context.Context, sessionID string) error
 	// SetHostContext records what the host application has in view;
 	// each run from then on tells the model about it.
 	SetHostContext(hc proto.HostContext)
@@ -2486,6 +2487,42 @@ func (c *coordinator) retryAfterUnauthorized(ctx context.Context, providerCfg co
 	default:
 		return nil
 	}
+}
+
+// ResampleTitle asks the current agent to regenerate a session's title
+// using the last user message as the prompt.  Used by the fork flow
+// to replace the "Fork of <source>" placeholder with a fresh summary
+// of the conversation on the fork branch, not where it started (which
+// is usually the same as the source session's auto-generated title
+// and therefore duplicative).
+func (c *coordinator) ResampleTitle(ctx context.Context, sessionID string) error {
+	agent := c.currentAgent()
+	if agent == nil {
+		return errModelProviderNotConfigured
+	}
+
+	msgs, err := c.messages.List(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("listing session messages for title: %w", err)
+	}
+	var prompt string
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role != message.User {
+			continue
+		}
+		text := strings.TrimSpace(msgs[i].Content().Text)
+		if text == "" {
+			continue
+		}
+		prompt = text
+		break
+	}
+	if prompt == "" {
+		return nil
+	}
+
+	agent.GenerateTitle(ctx, sessionID, prompt)
+	return nil
 }
 
 // errNoInteractiveAuth is returned by an OnAuthRefresh callback when a
