@@ -388,7 +388,7 @@ func TestSearchWithRipgrepBinary(t *testing.T) {
 func TestRgSearchCmdKeepsInputsOutOfOptions(t *testing.T) {
 	t.Parallel()
 
-	cmd := rgSearchCmd(t.Context(), "rg", "--pre=x", "-L", "*.go", 10, []string{"-L/.gitignore"})
+	cmd := rgSearchCmd(t.Context(), "rg", searchOptions{Pattern: "--pre=x", Path: "-L", Includes: []string{"*.go"}, Limit: 10, IgnoreFiles: []string{"-L/.gitignore"}})
 	require.Contains(t, cmd.Args, "-L/.gitignore")
 	require.Equal(t, []string{"-e", "--pre=x", "--", "-L"}, cmd.Args[len(cmd.Args)-4:])
 }

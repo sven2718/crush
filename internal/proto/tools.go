@@ -125,16 +125,42 @@ const GrepToolName = "grep"
 
 // GrepParams represents the parameters for the grep tool.
 type GrepParams struct {
-	Pattern     string `json:"pattern"`
-	Path        string `json:"path"`
-	Include     string `json:"include"`
-	LiteralText bool   `json:"literal_text"`
+	Pattern     string   `json:"pattern"`
+	Path        string   `json:"path"`
+	Include     []string `json:"include,omitempty"`
+	Exclude     []string `json:"exclude,omitempty"`
+	LiteralText bool     `json:"literal_text,omitempty"`
+	Case        string   `json:"case,omitempty"`
+	Before      int      `json:"before,omitempty"`
+	After       int      `json:"after,omitempty"`
+	MaxResults  int      `json:"max_results,omitempty"`
+}
+
+// GrepMatchContextInfo is a single context line returned alongside a
+// match (one of the lines requested via Before/After).
+type GrepMatchContextInfo struct {
+	Line int    `json:"line"`
+	Text string `json:"text"`
+}
+
+// GrepMatchInfo is the structured form of a single grep hit. We ship
+// it in metadata for programmatic consumers; the rendered transcript
+// remains the human-readable form.
+type GrepMatchInfo struct {
+	Path   string                 `json:"path"`
+	Line   int                    `json:"line"`
+	Column int                    `json:"column,omitempty"`
+	Text   string                 `json:"text"`
+	Match  string                 `json:"match,omitempty"`
+	Before []GrepMatchContextInfo `json:"before,omitempty"`
+	After  []GrepMatchContextInfo `json:"after,omitempty"`
 }
 
 // GrepResponseMetadata represents the metadata for a grep tool response.
 type GrepResponseMetadata struct {
-	NumberOfMatches int  `json:"number_of_matches"`
-	Truncated       bool `json:"truncated"`
+	NumberOfMatches int             `json:"number_of_matches"`
+	Truncated       bool            `json:"truncated"`
+	Matches         []GrepMatchInfo `json:"matches,omitempty"`
 }
 
 const LSToolName = "ls"

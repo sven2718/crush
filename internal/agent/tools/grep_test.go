@@ -6,11 +6,37 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+// adaptRegexFn lets the existing (pattern, path, include) test
+// closures keep their shape after searchFilesWithRegex was refactored
+// to take a searchOptions struct.
+func adaptRegexFn(pattern, path, include string) ([]grepMatch, error) {
+	opts := searchOptions{Pattern: pattern, Path: path, Limit: 100}
+	if include != "" {
+		opts.Includes = []string{include}
+	}
+	return searchFilesWithRegex(context.Background(), opts)
+}
+
+// adaptRgFn is the ripgrep-flavoured sibling; it captures the test's
+// context so the closure matches the legacy (pattern, path, include)
+// signature.
+func adaptRgFn(ctx context.Context) func(pattern, path, include string) ([]grepMatch, error) {
+	return func(pattern, path, include string) ([]grepMatch, error) {
+		opts := searchOptions{Pattern: pattern, Path: path, Limit: 100}
+		if include != "" {
+			opts.Includes = []string{include}
+		}
+		matches, _, err := searchWithRipgrepOptionsBinary(ctx, testRgPath(), opts)
+		return matches, err
+	}
+}
 
 func TestRegexCache(t *testing.T) {
 	cache := newRegexCache()
@@ -88,18 +114,13 @@ func TestGrepWithIgnoreFiles(t *testing.T) {
 
 	// Test both implementations
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
-		"regex": func(pattern, path, include string) ([]grepMatch, error) {
-			return searchFilesWithRegex(t.Context(), pattern, path, include)
-		},
-		"rg": func(pattern, path, include string) ([]grepMatch, error) {
-			matches, _, err := searchWithRipgrepBinary(t.Context(), testRgPath(), pattern, path, include, 100)
-			return matches, err
-		},
+		"regex": adaptRegexFn,
+		"rg":    adaptRgFn(t.Context()),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			if name == "rg" && testRgPath() == "" {
+			if name == "rg" && getRg() == "" {
 				t.Skip("rg is not in $PATH")
 			}
 
@@ -151,35 +172,32 @@ func TestSearchImplementations(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(tempDir, ".crushignore"), []byte("file5.txt\n"), 0o644))
 
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
-		"regex": func(pattern, path, include string) ([]grepMatch, error) {
-			return searchFilesWithRegex(t.Context(), pattern, path, include)
-		},
-		"rg": func(pattern, path, include string) ([]grepMatch, error) {
-			matches, _, err := searchWithRipgrepBinary(t.Context(), testRgPath(), pattern, path, include, 100)
-			return matches, err
-		},
+		"regex": adaptRegexFn,
+		"rg":    adaptRgFn(t.Context()),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			if name == "rg" && testRgPath() == "" {
+			if name == "rg" && getRg() == "" {
 				t.Skip("rg is not in $PATH")
 			}
 
 			matches, err := fn("hello world", tempDir, "")
 			require.NoError(t, err)
 
-			require.Equal(t, len(matches), 4)
+			require.Len(t, matches, 5)
+			foundFiles := map[string]bool{}
 			for _, match := range matches {
 				require.NotEmpty(t, match.path)
 				require.NotZero(t, match.lineNum)
 				require.NotEmpty(t, match.lineText)
 				require.NotZero(t, match.modTime)
-				require.NotContains(t, match.path, ".hidden.txt")
+				foundFiles[filepath.Base(match.path)] = true
 				require.NotContains(t, match.path, "file4.txt")
 				require.NotContains(t, match.path, "file5.txt")
 				require.NotContains(t, match.path, "binary.exe")
 			}
+			require.True(t, foundFiles[".hidden.txt"], "dotfiles should remain searchable by default")
 		})
 	}
 }
@@ -406,18 +424,13 @@ func TestMultipleMatchesPerFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "file.txt"), []byte(content), 0o644))
 
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
-		"regex": func(pattern, path, include string) ([]grepMatch, error) {
-			return searchFilesWithRegex(t.Context(), pattern, path, include)
-		},
-		"rg": func(pattern, path, include string) ([]grepMatch, error) {
-			matches, _, err := searchWithRipgrepBinary(t.Context(), testRgPath(), pattern, path, include, 100)
-			return matches, err
-		},
+		"regex": adaptRegexFn,
+		"rg":    adaptRgFn(t.Context()),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			if name == "rg" && testRgPath() == "" {
+			if name == "rg" && getRg() == "" {
 				t.Skip("rg is not in $PATH")
 			}
 
@@ -441,18 +454,13 @@ func TestColumnMatch(t *testing.T) {
 
 	// Test both implementations
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
-		"regex": func(pattern, path, include string) ([]grepMatch, error) {
-			return searchFilesWithRegex(t.Context(), pattern, path, include)
-		},
-		"rg": func(pattern, path, include string) ([]grepMatch, error) {
-			matches, _, err := searchWithRipgrepBinary(t.Context(), testRgPath(), pattern, path, include, 100)
-			return matches, err
-		},
+		"regex": adaptRegexFn,
+		"rg":    adaptRgFn(t.Context()),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			if name == "rg" && testRgPath() == "" {
+			if name == "rg" && getRg() == "" {
 				t.Skip("rg is not in $PATH")
 			}
 
@@ -468,6 +476,92 @@ func TestColumnMatch(t *testing.T) {
 	}
 }
 
+// TestGrepContextAndExclude verifies that the new before/after/exclude
+// surface in grep actually plumbs through to results. We use a tiny
+// fixture tree where the rg path can find a single hit and the test
+// asserts both the context arrays and the exclude filter.
+func TestGrepContextAndExclude(t *testing.T) {
+	t.Parallel()
+	if testRgPath() == "" {
+		t.Skip("rg is not in $PATH")
+	}
+	tempDir := t.TempDir()
+
+	files := map[string]string{
+		"src/keep.go":    "package keep\n// preceding line\n// the unique sentinel goes here\n// trailing line\n// far trailing line\n",
+		"vendor/dupe.go": "// the unique sentinel goes here in vendor too\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(tempDir, rel)
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte(content), 0o644))
+	}
+
+	opts := searchOptions{
+		Pattern:  "unique sentinel",
+		Path:     tempDir,
+		Excludes: []string{"vendor/**"},
+		Before:   1,
+		After:    2,
+		Limit:    50,
+	}
+	matches, truncated, err := searchWithRipgrepOptionsBinary(t.Context(), testRgPath(), opts)
+	require.NoError(t, err)
+	require.False(t, truncated)
+	require.Len(t, matches, 1, "exclude=vendor/** should leave only src/keep.go")
+	require.Contains(t, filepath.ToSlash(matches[0].path), "src/keep.go")
+	require.Equal(t, 3, matches[0].lineNum)
+	require.Len(t, matches[0].before, 1, "before=1 should yield one preceding line")
+	require.Equal(t, "// preceding line", matches[0].before[0].text)
+	require.Len(t, matches[0].after, 2, "after=2 should yield two trailing lines")
+	require.Equal(t, "// trailing line", matches[0].after[0].text)
+	require.Equal(t, "// far trailing line", matches[0].after[1].text)
+}
+
+// TestRenderGrepMatchesDedupsOverlap exercises the renderer directly:
+// when two matches in one file have overlapping context windows, the
+// shared boundary line should appear exactly once in the transcript.
+func TestRenderGrepMatchesDedupsOverlap(t *testing.T) {
+	t.Parallel()
+	matches := []grepMatch{
+		{
+			path:     "a.go",
+			lineNum:  10,
+			charNum:  3,
+			lineText: "first match",
+			before: []grepContextLine{
+				{lineNum: 9, text: "before-1"},
+			},
+			after: []grepContextLine{
+				{lineNum: 11, text: "shared"},
+				{lineNum: 12, text: "shared-2"},
+			},
+		},
+		{
+			path:     "a.go",
+			lineNum:  13,
+			charNum:  1,
+			lineText: "second match",
+			before: []grepContextLine{
+				// These two lines were already emitted as `after` for
+				// the first match; the renderer must not re-print them.
+				{lineNum: 11, text: "shared"},
+				{lineNum: 12, text: "shared-2"},
+			},
+			after: []grepContextLine{
+				{lineNum: 14, text: "after-1"},
+			},
+		},
+	}
+	out := renderGrepMatches(matches, false)
+	require.Equal(t, 1, strings.Count(out, "shared\n"), "boundary line printed twice:\n%s", out)
+	require.Equal(t, 1, strings.Count(out, "shared-2"), "second boundary line printed twice:\n%s", out)
+	require.Contains(t, out, "9-| before-1")
+	require.Contains(t, out, "10:3: first match")
+	require.Contains(t, out, "13:1: second match")
+	require.Contains(t, out, "14-| after-1")
+}
+
 func TestRipgrepKeepsMatchesBesideUnreadableFile(t *testing.T) {
 	t.Parallel()
 	if getRg() == "" || runtime.GOOS == "windows" || os.Geteuid() == 0 {
@@ -477,7 +571,7 @@ func TestRipgrepKeepsMatchesBesideUnreadableFile(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("needle\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("needle\n"), 0o000))
-	matches, _, err := searchWithRipgrep(t.Context(), "needle", dir, "", 100)
+	matches, _, err := searchWithRipgrep(t.Context(), searchOptions{Pattern: "needle", Path: dir, Limit: 100})
 	require.NoError(t, err)
 	require.Len(t, matches, 1)
 }
@@ -490,8 +584,8 @@ func TestSearchFilesStopsWhenCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	_, _, err := searchFiles(ctx, time.Second, "needle", dir, "", 100)
+	_, _, err := searchFiles(ctx, time.Second, searchOptions{Pattern: "needle", Path: dir, Limit: 100})
 	require.ErrorIs(t, err, context.Canceled)
-	_, err = searchFilesWithRegex(ctx, "needle", dir, "")
+	_, err = searchFilesWithRegex(ctx, searchOptions{Pattern: "needle", Path: dir})
 	require.ErrorIs(t, err, context.Canceled)
 }

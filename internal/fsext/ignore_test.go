@@ -100,23 +100,32 @@ func TestShouldExcludeFileCommonPatterns(t *testing.T) {
 
 	tempDir := t.TempDir()
 
-	// Create directories that should be ignored by common patterns
 	commonIgnored := []string{
 		filepath.Join(tempDir, ".git"),
 		filepath.Join(tempDir, "node_modules"),
 		filepath.Join(tempDir, "__pycache__"),
 		filepath.Join(tempDir, "target"),
+		filepath.Join(tempDir, ".cache"),
+	}
+	projectDotDirs := []string{
 		filepath.Join(tempDir, ".vscode"),
+		filepath.Join(tempDir, ".github"),
+		filepath.Join(tempDir, ".agents"),
 	}
 
-	for _, dir := range commonIgnored {
+	for _, dir := range append(commonIgnored, projectDotDirs...) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatalf("Failed to create directory %s: %v", dir, err)
 		}
 	}
 
-	// Test that common patterns are ignored even without explicit ignore files
+	// Generated/cache/VCS trees stay out of broad searches by default.
 	for _, dir := range commonIgnored {
 		require.True(t, ShouldExcludeFile(tempDir, dir), "Expected %s to be ignored by common patterns", filepath.Base(dir))
+	}
+	// Project dot-directories often contain instructions or editor settings that
+	// agents need during discovery, so a leading dot is not enough to hide them.
+	for _, dir := range projectDotDirs {
+		require.False(t, ShouldExcludeFile(tempDir, dir), "Expected %s to remain discoverable", filepath.Base(dir))
 	}
 }

@@ -718,7 +718,7 @@ func TestGrepRegexFallbackSkipsSymlinks(t *testing.T) {
 	require.NoError(t, os.WriteFile(secret, []byte("PRIVATE KEY\n"), 0o644))
 	require.NoError(t, os.Symlink(secret, filepath.Join(workingDir, "leak.txt")))
 
-	matches, err := searchFilesWithRegex(t.Context(), "PRIVATE KEY", workingDir, "")
+	matches, err := searchFilesWithRegex(t.Context(), searchOptions{Pattern: "PRIVATE KEY", Path: workingDir})
 	require.NoError(t, err)
 	require.Empty(t, matches)
 }

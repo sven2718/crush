@@ -2,6 +2,8 @@ package chat
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/fsext"
@@ -99,7 +101,9 @@ func partialGrepParams(input string) tools.GrepParams {
 	var params tools.GrepParams
 	params.Pattern, _ = fields["pattern"].(string)
 	params.Path, _ = fields["path"].(string)
-	params.Include, _ = fields["include"].(string)
+	if include, ok := fields["include"].(string); ok {
+		params.Include = []string{include}
+	}
 	params.LiteralText, _ = fields["literal_text"].(bool)
 	return params
 }
@@ -125,8 +129,20 @@ func (g *GrepToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 	if params.Path != "" {
 		toolParams = append(toolParams, "path", fsext.PrettyPathIn(params.Path, opts.WorkingDir))
 	}
-	if params.Include != "" {
-		toolParams = append(toolParams, "include", params.Include)
+	if len(params.Include) > 0 {
+		toolParams = append(toolParams, "include", strings.Join(params.Include, ","))
+	}
+	if len(params.Exclude) > 0 {
+		toolParams = append(toolParams, "exclude", strings.Join(params.Exclude, ","))
+	}
+	if params.Case != "" {
+		toolParams = append(toolParams, "case", params.Case)
+	}
+	if params.Before > 0 {
+		toolParams = append(toolParams, "before", fmt.Sprintf("%d", params.Before))
+	}
+	if params.After > 0 {
+		toolParams = append(toolParams, "after", fmt.Sprintf("%d", params.After))
 	}
 	if params.LiteralText {
 		toolParams = append(toolParams, "literal", "true")

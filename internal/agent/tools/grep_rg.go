@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -30,29 +31,33 @@ const maxRipgrepJSONLine = 32 * 1024 * 1024
 // was evicted or found unreadable is stat'ed again; it is still evicted,
 // since the files that pushed it out are only ever replaced by better ones.
 type ripgrepCollector struct {
-	limit int
+	opts  searchOptions
 	total int
 	kept  int
 	seen  int                     // Number of file groups created so far.
 	files map[string]*rgFileGroup // Kept files, by path.
-	cur   *rgFileGroup            // File of the previous match.
+	cur   *rgFileGroup            // File of the previous event.
 	heap  rgFileHeap
 	stat  func(string) (os.FileInfo, error)
 }
 
-// rgFileGroup holds the kept matches of a single file.
+// rgFileGroup holds the kept matches and streaming context state of one file.
 type rgFileGroup struct {
 	path       string
 	order      int // Order in which the file was first seen.
 	modTime    time.Time
+	statDone   bool
 	unreadable bool // Stat failed, so its matches are ignored.
 	evicted    bool // Dropped from the result; matches are only counted.
 	matches    []grepMatch
+
+	ring         []grepContextLine
+	pendingMatch int
+	pendingAfter int
 }
 
 // worse reports whether g sorts after o in the result: older files come
-// later, and files with the same modification time keep their stream
-// order.
+// later, and files with the same modification time keep their stream order.
 func (g *rgFileGroup) worse(o *rgFileGroup) bool {
 	if !g.modTime.Equal(o.modTime) {
 		return g.modTime.Before(o.modTime)
@@ -78,8 +83,14 @@ func (h *rgFileHeap) Pop() any {
 }
 
 func newRipgrepCollector(limit int, stat func(string) (os.FileInfo, error)) *ripgrepCollector {
+	return newRipgrepCollectorWithOptions(searchOptions{Limit: limit}, stat)
+}
+
+func newRipgrepCollectorWithOptions(opts searchOptions, stat func(string) (os.FileInfo, error)) *ripgrepCollector {
+	opts.Before = max(opts.Before, 0)
+	opts.After = max(opts.After, 0)
 	return &ripgrepCollector{
-		limit: limit,
+		opts:  opts,
 		files: make(map[string]*rgFileGroup),
 		stat:  stat,
 	}
@@ -125,33 +136,85 @@ func readBoundedLine(r *bufio.Reader, buf []byte, maxLen int) ([]byte, bool, err
 	}
 }
 
-// rgMatchType is in every match line ripgrep writes and in none of the
-// begin, end, context and summary lines, which need no decoding: JSON
-// strings cannot hold it unescaped. It relies on ripgrep's compact JSON.
-var rgMatchType = []byte(`"type":"match"`)
-
+// addLine handles match and context events. Context lines are attached to
+// the preceding match's after array and retained in a small ring for the
+// next match's before array, matching the fork's original buffered parser.
 func (c *ripgrepCollector) addLine(line []byte) {
-	if !bytes.Contains(line, rgMatchType) {
+
+	var evt ripgrepEvent
+	if err := json.Unmarshal(line, &evt); err != nil {
 		return
 	}
-	var match ripgrepMatch
-	if err := json.Unmarshal(line, &match); err != nil {
+	if evt.Type == "summary" {
 		return
 	}
-	if match.Type != "match" || len(match.Data.Submatches) == 0 {
+	path := evt.Data.Path.Text
+	if path == "" || (c.opts.Path != "" && fsext.SkipHeavyweightPath(c.opts.Path, path)) {
 		return
 	}
-	// Only get the first match of each line.
-	c.add(grepMatch{
-		path:     match.Data.Path.Text,
-		lineNum:  match.Data.LineNumber,
-		charNum:  match.Data.Submatches[0].Start + 1, // Ensure 1-based.
-		lineText: truncateGrepLine(strings.TrimSpace(match.Data.Lines.Text)),
-	})
+
+	switch evt.Type {
+	case "begin":
+		g := c.newGroup(path)
+		c.cur = g
+	case "end":
+		if c.cur != nil && c.cur.path == path {
+			c.cur.pendingAfter = 0
+			c.cur.ring = nil
+		}
+	case "context":
+		g := c.group(path)
+		ctxLine := grepContextLine{
+			lineNum: evt.Data.LineNumber,
+			text:    truncateGrepLine(strings.TrimRight(evt.Data.Lines.Text, "\r\n")),
+		}
+		if g.pendingAfter > 0 && !g.evicted && g.pendingMatch >= 0 && g.pendingMatch < len(g.matches) {
+			g.matches[g.pendingMatch].after = append(g.matches[g.pendingMatch].after, ctxLine)
+			g.pendingAfter--
+		}
+		if c.opts.Before > 0 {
+			g.ring = append(g.ring, ctxLine)
+			if len(g.ring) > c.opts.Before {
+				copy(g.ring, g.ring[len(g.ring)-c.opts.Before:])
+				g.ring = g.ring[:c.opts.Before]
+			}
+		}
+	case "match":
+		if len(evt.Data.Submatches) == 0 {
+			return
+		}
+		g := c.group(path)
+		match := grepMatch{
+			path:     path,
+			lineNum:  evt.Data.LineNumber,
+			charNum:  evt.Data.Submatches[0].Start + 1, // Ensure 1-based.
+			lineText: truncateGrepLine(strings.TrimRight(evt.Data.Lines.Text, "\r\n")),
+		}
+		if c.opts.Before > 0 && len(g.ring) > 0 {
+			match.before = append(match.before, g.ring...)
+			g.ring = g.ring[:0]
+		}
+		// A new match ends the preceding match's after-context window.
+		g.pendingAfter = 0
+		matchIndex := len(g.matches)
+		c.add(match)
+		if !g.unreadable && !g.evicted && len(g.matches) > matchIndex {
+			g.pendingMatch = matchIndex
+			g.pendingAfter = c.opts.After
+		}
+	}
 }
 
 func (c *ripgrepCollector) add(m grepMatch) {
 	g := c.group(m.path)
+	if !g.statDone {
+		g.statDone = true
+		if fi, err := c.stat(m.path); err != nil {
+			g.unreadable = true // Skip files we can't access.
+		} else {
+			g.modTime = fi.ModTime()
+		}
+	}
 	if g.unreadable {
 		return
 	}
@@ -171,30 +234,32 @@ func (c *ripgrepCollector) add(m grepMatch) {
 	c.kept++
 
 	// Drop the worst files while the remaining ones still fill the limit.
-	for c.heap.Len() > 0 && c.kept-len(c.heap[0].matches) >= c.limit {
+	for c.heap.Len() > 0 && c.kept-len(c.heap[0].matches) >= c.opts.Limit {
 		worst := heap.Pop(&c.heap).(*rgFileGroup)
 		c.kept -= len(worst.matches)
 		worst.matches = nil
 		worst.evicted = true
+		worst.pendingAfter = 0
 		delete(c.files, worst.path)
 	}
 }
 
-// group returns the group of the file at path, creating and stat'ing it
-// when the file is neither kept nor the one currently being read.
+func (c *ripgrepCollector) newGroup(path string) *rgFileGroup {
+	g := &rgFileGroup{path: path, order: c.seen, pendingMatch: -1}
+	c.seen++
+	return g
+}
+
+// group returns the group of the file at path, creating it when the file is
+// neither kept nor the one currently being read. Stat'ing is deferred until
+// the first match so context-only events do not incur filesystem work.
 func (c *ripgrepCollector) group(path string) *rgFileGroup {
 	if c.cur != nil && c.cur.path == path {
 		return c.cur
 	}
 	g, ok := c.files[path]
 	if !ok {
-		g = &rgFileGroup{path: path, order: c.seen}
-		c.seen++
-		if fi, err := c.stat(path); err != nil {
-			g.unreadable = true // Skip files we can't access.
-		} else {
-			g.modTime = fi.ModTime()
-		}
+		g = c.newGroup(path)
 	}
 	c.cur = g
 	return g
@@ -219,7 +284,7 @@ func (c *ripgrepCollector) results() ([]grepMatch, bool) {
 	for _, g := range groups {
 		matches = append(matches, g.matches...)
 	}
-	limit := max(c.limit, 0)
+	limit := max(c.opts.Limit, 0)
 	if len(matches) > limit {
 		matches = matches[:limit]
 	}

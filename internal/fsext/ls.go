@@ -17,32 +17,58 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 )
 
-// fastIgnoreDirs is a set of directory names that are always ignored.
-// This provides O(1) lookup for common cases to avoid expensive pattern matching.
-var fastIgnoreDirs = map[string]bool{
-	".git":            true,
-	".svn":            true,
-	".hg":             true,
-	".bzr":            true,
-	".vscode":         true,
-	".idea":           true,
-	"node_modules":    true,
-	"__pycache__":     true,
-	".pytest_cache":   true,
-	".cache":          true,
-	".tmp":            true,
-	".Trash":          true,
-	".Spotlight-V100": true,
-	".fseventsd":      true,
-	".crush":          true,
-	"OrbStack":        true,
-	".local":          true,
-	".share":          true,
+// fastIgnoreDirNames is the shared list of heavyweight directory names that
+// are always ignored.  Keep this list limited to VCS internals, dependency
+// trees, caches, and generated output: project dot-directories such as .vscode,
+// .github, .agents, and .crush itself often contain source-of-truth
+// instructions for coding agents and must remain discoverable by default.
+//
+// Notably, .crush/crush.json is the highest-priority config overlay (see
+// internal/config/load.go); pruning .crush here would hide Crush's own primary
+// config from its own grep/glob/ls tools.  The noisy bits of .crush
+// (crush.db*, logs/) are excluded via .gitignore, which the gitignore-aware
+// walkers honor.
+var fastIgnoreDirNames = []string{
+	".git",
+	".svn",
+	".hg",
+	".bzr",
+	"node_modules",
+	"vendor",
+	"bower_components",
+	"jspm_packages",
+	"__pycache__",
+	".pytest_cache",
+	".cache",
+	".tmp",
+	".Trash",
+	".Spotlight-V100",
+	".fseventsd",
+	"OrbStack",
+	".local",
+	".share",
+}
+
+var fastIgnoreDirs = func() map[string]bool {
+	dirs := make(map[string]bool, len(fastIgnoreDirNames))
+	for _, name := range fastIgnoreDirNames {
+		dirs[name] = true
+	}
+	return dirs
+}()
+
+// HeavyweightDirNames returns directory basenames that broad discovery tools
+// should skip for performance.  Callers must not treat this as a hidden-file
+// policy: ordinary dot-prefixed project paths should remain visible unless an
+// ignore file excludes them.
+func HeavyweightDirNames() []string {
+	return slices.Clone(fastIgnoreDirNames)
 }
 
 // commonIgnorePatterns contains commonly ignored files and directories.
-// Note: Exact directory names that are in fastIgnoreDirs are handled there for O(1) lookup.
-// This list contains wildcard patterns and file-specific patterns.
+// Note: Exact directory names that are in fastIgnoreDirs are handled there for
+// O(1) lookup.  This list contains wildcard patterns and file-specific
+// patterns, not blanket dotfile rules.
 var commonIgnorePatterns = sync.OnceValue(func() []gitignore.Pattern {
 	patterns := []string{
 		// IDE and editor files (wildcards)
@@ -70,10 +96,10 @@ var commonIgnorePatterns = sync.OnceValue(func() []gitignore.Pattern {
 		"*.tmp",
 		"*.temp",
 
-		// Language-specific (wildcards and non-fastIgnoreDirs)
+		// Language-specific (wildcards and non-fastIgnoreDirs).
+		// (vendor lives in fastIgnoreDirNames now for O(1) directory pruning.)
 		"*.pyc",
 		"*.pyo",
-		"vendor",
 		"Cargo.lock",
 		"package-lock.json",
 		"yarn.lock",
@@ -221,10 +247,19 @@ func (dl *directoryLister) getCombinedMatcher(dir string) gitignore.Matcher {
 	})
 }
 
-// shouldIgnore checks if a path should be ignored based on gitignore rules.
-// This uses a combined matcher that includes all ancestor patterns for O(1) matching.
+// shouldIgnore checks if a path should be ignored based on explicit ignore
+// rules.  Dot-prefixed paths are not special here; hidden project files are
+// often configuration or agent instructions, so they should only disappear when
+// they match a real ignore rule or one of the heavyweight directory names above.
+// This uses a combined matcher that includes all ancestor patterns for O(1)
+// matching.
 func (dl *directoryLister) shouldIgnore(path string, ignorePatterns []string, isDir bool) bool {
-	// The root directory itself is never ignored, whatever its name.
+	// Root bypass first: Crush should still be usable when launched directly
+	// inside a node_modules / .cache / vendor checkout, so the ignore rules
+	// only apply to descendants of the search root. Doing this before the
+	// fastIgnoreDirs lookup also avoids the surprising case where
+	// `ListDirectory` on such a root returned zero results because fastwalk
+	// got SkipDir on the root itself.
 	if path == dl.rootPath {
 		return false
 	}

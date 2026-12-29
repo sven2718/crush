@@ -1676,8 +1676,17 @@ func (t *baseToolMessageItem) formatParametersForCopy() string {
 			if params.Path != "" {
 				parts = append(parts, fmt.Sprintf("**Path:** %s", fsext.PrettyPathIn(params.Path, t.workingDir)))
 			}
-			if params.Include != "" {
-				parts = append(parts, fmt.Sprintf("**Include:** %s", params.Include))
+			if len(params.Include) > 0 {
+				parts = append(parts, fmt.Sprintf("**Include:** %s", strings.Join(params.Include, ", ")))
+			}
+			if len(params.Exclude) > 0 {
+				parts = append(parts, fmt.Sprintf("**Exclude:** %s", strings.Join(params.Exclude, ", ")))
+			}
+			if params.Case != "" {
+				parts = append(parts, fmt.Sprintf("**Case:** %s", params.Case))
+			}
+			if params.Before > 0 || params.After > 0 {
+				parts = append(parts, fmt.Sprintf("**Context:** -B %d -A %d", params.Before, params.After))
 			}
 			if params.LiteralText {
 				parts = append(parts, "**Literal:** true")

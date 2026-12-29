@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/log"
 )
 
@@ -48,38 +49,71 @@ func getRgCmd(ctx context.Context, globPattern string) *exec.Cmd {
 	return exec.CommandContext(ctx, name, args...)
 }
 
-// rgIgnoreFiles returns the .gitignore and .crushignore files that exist
-// directly under path.
-func rgIgnoreFiles(path string) []string {
-	var files []string
-	for _, name := range []string{".gitignore", ".crushignore"} {
-		ignorePath := filepath.Join(path, name)
-		if _, err := os.Stat(ignorePath); err == nil {
-			files = append(files, ignorePath)
-		}
+func rgHeavyweightExcludes() []string {
+	excludes := make([]string, 0, len(fsext.HeavyweightDirNames())*2)
+	for _, name := range fsext.HeavyweightDirNames() {
+		// A slashless basename prunes matching directories at walk time.
+		excludes = append(excludes, "--glob", "!"+name)
 	}
-	return files
+	return excludes
 }
 
-// rgSearchCmd builds a ripgrep search command that runs the rg binary at
-// name, honouring the given ignore files. It owns every flag, so the
-// model's pattern and path always land after -e and --, where ripgrep
-// cannot read them as options like --pre.
-func rgSearchCmd(ctx context.Context, name, pattern, path, include string, limit int, ignoreFiles []string) *exec.Cmd {
-	// Use -n to show line numbers, -0 for null separation to handle Windows paths
-	args := []string{"--json", "-H", "-n", "-0"}
-	if include != "" {
-		args = append(args, "--glob", include)
+func getRgSearchCmd(ctx context.Context, opts searchOptions) *exec.Cmd {
+	name := getRg()
+	if name == "" {
+		return nil
 	}
-	for _, ignoreFile := range ignoreFiles {
+	return rgSearchCmd(ctx, name, opts)
+}
+
+// rgSearchCmd owns every ripgrep flag: the model's pattern and path always
+// land after -e and --, where they cannot be interpreted as options.
+func rgSearchCmd(ctx context.Context, name string, opts searchOptions) *exec.Cmd {
+	args := []string{"--json", "-H", "-n", "-0", "--hidden"}
+	args = append(args, rgHeavyweightExcludes()...)
+	if opts.Before > 0 {
+		args = append(args, "-B", strconv.Itoa(opts.Before))
+	}
+	if opts.After > 0 {
+		args = append(args, "-A", strconv.Itoa(opts.After))
+	}
+	switch opts.Case {
+	case "sensitive":
+		args = append(args, "-s")
+	case "insensitive":
+		args = append(args, "-i")
+	case "", "smart":
+		args = append(args, "--smart-case")
+	}
+	for _, g := range opts.Includes {
+		if g != "" {
+			args = append(args, "--glob", g)
+		}
+	}
+	for _, g := range opts.Excludes {
+		if g == "" {
+			continue
+		}
+		if !strings.HasPrefix(g, "!") {
+			g = "!" + g
+		}
+		args = append(args, "--glob", g)
+	}
+	for _, name := range []string{".gitignore", ".crushignore"} {
+		ignorePath := filepath.Join(opts.Path, name)
+		if _, err := os.Stat(ignorePath); err == nil {
+			args = append(args, "--ignore-file", ignorePath)
+		}
+	}
+	for _, ignoreFile := range opts.IgnoreFiles {
 		args = append(args, "--ignore-file", ignoreFile)
 	}
 	// One file never contributes more than limit matches; the extra line
 	// keeps the truncated flag accurate when one file has more.
-	if limit > 0 {
-		args = append(args, "--max-count", strconv.Itoa(limit+1))
+	if opts.Limit > 0 {
+		args = append(args, "--max-count", strconv.Itoa(opts.Limit+1))
 	}
-	args = append(args, "-e", pattern, "--", path)
+	args = append(args, "-e", opts.Pattern, "--", opts.Path)
 
 	return exec.CommandContext(ctx, name, args...)
 }

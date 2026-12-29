@@ -266,4 +266,41 @@ func TestGlobWithDoubleStar(t *testing.T) {
 		// to have the most recent mod time
 		require.Equal(t, []string{oldestFile, middleDir, newestFile}, matches)
 	})
+
+	t.Run("includes project dotfiles while skipping heavyweight dirs", func(t *testing.T) {
+		testDir := t.TempDir()
+
+		for _, name := range []string{
+			".vscode/settings.json",
+			".agents/skills/example/SKILL.md",
+			".crush/crush.json",
+			".hidden.txt",
+			".git/config",
+			"node_modules/package/index.js",
+		} {
+			fp := filepath.Join(testDir, name)
+			require.NoError(t, os.MkdirAll(filepath.Dir(fp), 0o755))
+			require.NoError(t, os.WriteFile(fp, []byte("test content"), 0o644))
+		}
+
+		matches, truncated, err := GlobGitignoreAware("**/*", testDir, 0)
+		require.NoError(t, err)
+		require.False(t, truncated)
+
+		var rel []string
+		for _, match := range matches {
+			path, err := filepath.Rel(testDir, match)
+			require.NoError(t, err)
+			rel = append(rel, filepath.ToSlash(path))
+		}
+		require.Contains(t, rel, ".vscode/settings.json")
+		require.Contains(t, rel, ".agents/skills/example/SKILL.md")
+		// .crush/crush.json is the highest-priority config overlay; it must
+		// remain discoverable by Crush's own grep/glob/ls so agents can find
+		// the active workspace config when investigating configuration.
+		require.Contains(t, rel, ".crush/crush.json")
+		require.Contains(t, rel, ".hidden.txt")
+		require.NotContains(t, rel, ".git/config")
+		require.NotContains(t, rel, "node_modules/package/index.js")
+	})
 }

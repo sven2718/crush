@@ -30,29 +30,45 @@ func SkipHidden(path string) bool {
 	}
 
 	commonIgnoredDirs := map[string]bool{
-		".crush":           true,
-		"node_modules":     true,
-		"vendor":           true,
-		"dist":             true,
-		"build":            true,
-		"target":           true,
-		".git":             true,
-		".idea":            true,
-		".vscode":          true,
-		"__pycache__":      true,
-		"bin":              true,
-		"obj":              true,
-		"out":              true,
-		"coverage":         true,
-		"logs":             true,
-		"generated":        true,
-		"bower_components": true,
-		"jspm_packages":    true,
+		".crush":       true,
+		"node_modules": true,
+		"vendor":       true,
+		"dist":         true,
+		"build":        true,
+		"target":       true,
+		".git":         true,
+		".svn":         true,
+		".hg":          true,
+		"__pycache__":  true,
+		".venv":        true,
+		"venv":         true,
 	}
 
-	parts := strings.SplitSeq(path, string(os.PathSeparator))
-	for part := range parts {
-		if commonIgnoredDirs[part] {
+	for dir := range commonIgnoredDirs {
+		if strings.Contains(path, string(os.PathSeparator)+dir+string(os.PathSeparator)) ||
+			strings.HasSuffix(path, string(os.PathSeparator)+dir) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// SkipHeavyweightPath reports whether path crosses one of the heavyweight
+// directory names *beneath* root.  Components above root are intentionally
+// ignored: a workspace cloned to ~/.cache/proj or ~/dev/vendor/foo would
+// otherwise get its entire tree filtered out just because root happens to live
+// under a name in fastIgnoreDirNames.  When filepath.Rel can't normalize the
+// pair (different drives on Windows, weird unrelated absolute paths) we fall
+// back to scanning the whole input, which preserves the old "skip on any
+// match" behavior for those edge cases.
+func SkipHeavyweightPath(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		rel = path
+	}
+	for part := range strings.SplitSeq(filepath.ToSlash(rel), "/") {
+		if fastIgnoreDirs[part] {
 			return true
 		}
 	}
@@ -72,14 +88,14 @@ func NewFastGlobWalker(searchPath string) *FastGlobWalker {
 	}
 }
 
-// ShouldSkip checks if a file path should be skipped based on hierarchical gitignore,
-// crushignore, and hidden file rules.
+// ShouldSkip checks if a file path should be skipped based on hierarchical
+// gitignore, crushignore, and heavyweight directory rules.
 func (w *FastGlobWalker) ShouldSkip(path string) bool {
 	return w.directoryLister.shouldIgnore(path, nil, false)
 }
 
-// ShouldSkipDir checks if a directory path should be skipped based on hierarchical
-// gitignore, crushignore, and hidden file rules.
+// ShouldSkipDir checks if a directory path should be skipped based on
+// hierarchical gitignore, crushignore, and heavyweight directory rules.
 func (w *FastGlobWalker) ShouldSkipDir(path string) bool {
 	return w.directoryLister.shouldIgnore(path, nil, true)
 }
@@ -251,6 +267,14 @@ func ToWindowsLineEndings(content string) (string, bool) {
 		return strings.ReplaceAll(content, "\n", "\r\n"), true
 	}
 	return content, false
+}
+
+// PathOrPrefix returns prefix when path lies inside it, otherwise path.
+func PathOrPrefix(path, prefix string) string {
+	if HasPrefix(path, prefix) {
+		return prefix
+	}
+	return path
 }
 
 func truncate[T any](input []T, limit int) ([]T, bool) {

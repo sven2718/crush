@@ -100,7 +100,13 @@ func NewGlobTool(permissions permission.Service, workingDir string, cfg config.T
 
 			var output string
 			if len(files) == 0 {
-				output = "No files found"
+				// The contextual hint here matters more than the body of glob.md:
+				// only the first line of glob.md is shown to the model by default
+				// (CRUSH_SHORT_TOOL_DESCRIPTIONS), so an empty-result pivot needs
+				// to surface at the moment of failure to actually reach the agent.
+				// Two failure modes get nudged at once: pattern-too-narrow (no
+				// `**`) and term-not-a-filename (try grep on contents).
+				output = "No files found. Two common causes: (1) the pattern doesn't recurse - bare globs like `*foo*` only match the search root, use `**/*foo*` to match anywhere; (2) the term may not be a filename at all - if it could appear inside file contents (model IDs, type names, config keys), use grep next."
 			} else {
 				normalizeFilePaths(files)
 				output = strings.Join(files, "\n")

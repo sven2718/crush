@@ -31,8 +31,8 @@ func TestListDirectory(t *testing.T) {
 		files, truncated, err := ListDirectory(tmp, nil, -1, -1)
 		require.NoError(t, err)
 		require.False(t, truncated)
-		// The .gitignore has ".*" pattern which ignores hidden files anywhere
-		// (like real git does), so subdir/.another is ignored.
+		// A repository can still choose to ignore dotfiles explicitly.  Crush's
+		// default filters should not add an extra hidden-file rule on top.
 		require.Len(t, files, 3)
 		require.ElementsMatch(t, []string{
 			"regular.txt",
@@ -46,6 +46,47 @@ func TestListDirectory(t *testing.T) {
 		require.True(t, truncated)
 		require.Len(t, files, 2)
 	})
+}
+
+func TestListDirectoryIncludesProjectDotfiles(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	paths := []string{
+		".vscode/settings.json",
+		".github/workflows/ci.yml",
+		".agents/skills/example/SKILL.md",
+		".env.example",
+		"src/main.go",
+		".git/config",
+		"node_modules/package/index.js",
+		".cache/tool/state.json",
+	}
+	for _, name := range paths {
+		fp := filepath.Join(tmp, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(fp), 0o755))
+		require.NoError(t, os.WriteFile(fp, []byte("content"), 0o644))
+	}
+
+	files, truncated, err := ListDirectory(tmp, nil, -1, -1)
+	require.NoError(t, err)
+	require.False(t, truncated)
+	rel := relPaths(t, files, tmp)
+
+	require.Contains(t, rel, ".vscode")
+	require.Contains(t, rel, ".vscode/settings.json")
+	require.Contains(t, rel, ".github")
+	require.Contains(t, rel, ".github/workflows/ci.yml")
+	require.Contains(t, rel, ".agents/skills/example/SKILL.md")
+	require.Contains(t, rel, ".env.example")
+	require.Contains(t, rel, "src/main.go")
+
+	require.NotContains(t, rel, ".git")
+	require.NotContains(t, rel, ".git/config")
+	require.NotContains(t, rel, "node_modules")
+	require.NotContains(t, rel, "node_modules/package/index.js")
+	require.NotContains(t, rel, ".cache")
+	require.NotContains(t, rel, ".cache/tool/state.json")
 }
 
 func TestListFiles(t *testing.T) {
