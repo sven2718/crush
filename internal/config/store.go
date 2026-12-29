@@ -2201,7 +2201,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// Rebuild staleness tracking. Track every discovered config path, not
 	// just the ones that loaded, so a config file created after this reload
 	// is detected as a change on the next staleness check.
-	s.captureStalenessSnapshotLocked(append(slices.Clone(configPaths), loadedPaths...))
+	s.captureStalenessSnapshotLocked(trackedConfigPaths(configPaths, loadedPaths))
 
 	return nil
 }

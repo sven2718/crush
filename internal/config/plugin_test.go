@@ -60,10 +60,10 @@ model add example/code-1 --name "Code 1" --context-window 128000`)
 	require.Equal(t, "code-1", pc.Models[0].ID)
 }
 
-// TestPluginOverridesGlobalConfigAndYieldsToCrushrc pins the precedence: a
+// TestProjectPluginIgnoresGlobalConfigAndYieldsToCrushrc pins the precedence: a
 // plugin outranks the user's global config but a project's own crushrc
 // outranks the plugin, so plugins never trap a project.
-func TestPluginOverridesGlobalConfigAndYieldsToCrushrc(t *testing.T) {
+func TestProjectPluginIgnoresGlobalConfigAndYieldsToCrushrc(t *testing.T) {
 	isolated := t.TempDir()
 	t.Setenv("HOME", isolated)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(isolated, ".config"))
@@ -82,13 +82,15 @@ model add shared/m1 --name M1`),
 
 	workDir := t.TempDir()
 	dataDir := t.TempDir()
-	writePlugin(t, workDir, "shared.sh", `provider add shared --base-url "https://plugin.example/v1"`)
+	writePlugin(t, workDir, "shared.sh", `provider add shared --type openai-compat --base-url "https://plugin.example/v1" --api-key k --discover-models false
+model add shared/m1 --name M1`)
 
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, "crush.json"), []byte(`{"options":{"disable_default_providers":true}}`), 0o644))
 	store, err := config.Load(t.Context(), workDir, dataDir, false)
 	require.NoError(t, err)
 	pc, ok := store.Config().Providers.Get("shared")
 	require.True(t, ok)
-	require.Equal(t, "https://plugin.example/v1", pc.BaseURL, "the plugin should outrank the global crushrc")
+	require.Equal(t, "https://plugin.example/v1", pc.BaseURL, "the plugin should not inherit a base URL from global config")
 
 	// The same project, now with a crushrc that disagrees.
 	require.NoError(t, os.WriteFile(
@@ -275,10 +277,12 @@ model add globalone/m1 --name M1`,
 	require.NoError(t, err)
 
 	cfg := store.Config()
-	for _, id := range []string{"topsrc", "repoone", "globalone"} {
+	for _, id := range []string{"topsrc", "repoone"} {
 		_, ok := cfg.Providers.Get(id)
 		require.True(t, ok, "%s should load from a plugin subdirectory", id)
 	}
+	_, ok := cfg.Providers.Get("globalone")
+	require.False(t, ok, "global plugins are excluded by project-only configuration")
 	for _, id := range []string{"repotwo", "hiddenone"} {
 		_, ok := cfg.Providers.Get(id)
 		require.False(t, ok, "%s is nested deeper or hidden and must not run", id)

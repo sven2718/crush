@@ -61,6 +61,7 @@ model add example-sub/cld-sonnet-9 \
   --reasoning-effort max
 `)
 
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, "crush.json"), []byte(`{"options":{"disable_default_providers":true}}`), 0o644))
 	store, err := config.Load(t.Context(), workDir, t.TempDir(), false)
 	require.NoError(t, err)
 

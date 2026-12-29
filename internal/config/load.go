@@ -124,11 +124,11 @@ func migrateCatwalkV2(data []byte) ([]byte, bool) {
 		return data, false
 	}
 
-	out, err := json.Marshal(root)
+	out, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
 		return data, false
 	}
-	return out, true
+	return append(out, '\n'), true
 }
 
 // migrateCatwalkV2File migrates a JSON config file from the catwalk v2
@@ -364,6 +364,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 
 	if !cfg.IsConfigured() {
 		slog.Warn("No providers configured")
+		store.captureStalenessSnapshotLocked(trackedConfigPaths(configPaths, loadedPaths))
 		return store, nil
 	}
 
@@ -383,13 +384,17 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	// Capture initial staleness snapshot. Track every discovered config path,
 	// not just the ones that loaded, so a config file created after startup
 	// (e.g. a crushrc added mid-session) is detected as a change.
-	store.captureStalenessSnapshotLocked(append(slices.Clone(configPaths), loadedPaths...))
+	store.captureStalenessSnapshotLocked(trackedConfigPaths(configPaths, loadedPaths))
 
 	return store, nil
 }
 
 // mustMarshalConfig marshals the config to JSON bytes, returning empty JSON on
 // error.
+func trackedConfigPaths(configPaths, loadedPaths []string) []string {
+	return append(slices.Clone(configPaths), loadedPaths...)
+}
+
 func mustMarshalConfig(cfg *Config) []byte {
 	data, err := json.Marshal(cfg)
 	if err != nil {
@@ -1170,11 +1175,11 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 
 	largeModelSelected, largeModelConfigured := cfg.Models[SelectedModelTypeLarge]
 	if largeModelConfigured {
-		large = applySelection(cfg, defaultLarge, largeModelSelected)
+		large = cfg.applyModelOverride(applySelection(cfg, defaultLarge, largeModelSelected))
 	}
 	_, smallModelConfigured := cfg.Models[SelectedModelTypeSmall]
 	if smallModelConfigured {
-		small = applySelection(cfg, defaultSmall, cfg.Models[SelectedModelTypeSmall])
+		small = cfg.applyModelOverride(applySelection(cfg, defaultSmall, smallModelSelected))
 	}
 
 	// When small isn't explicitly configured and the provider isn't a
@@ -1249,25 +1254,31 @@ func applySelection(cfg *Config, def, sel SelectedModel) SelectedModel {
 // through the current project. The upward walk stops at the git
 // working tree root when one can be detected, otherwise at cwd itself,
 // so an unrelated crush.json placed above the project is never picked
-// up. Global user-level config locations are always included
-// regardless of the boundary.
+// up.
+//
+// Two "global" locations exist and must not be conflated:
+//
+//   - GlobalConfig() (~/.config/crush/crush.json) is the user-level
+//     *config*. It is deliberately excluded so that each repo's
+//     .crush/crush.json is the sole source of truth for that
+//     workspace's settings and providers.
+//   - GlobalConfigData() (~/.local/share/crush/crush.json, or
+//     %LOCALAPPDATA%/crush/crush.json on Windows) is the app's own
+//     *data store*. Every ScopeGlobal write lands here: the model
+//     picker's selection, recent_models, OAuth tokens, compact_mode,
+//     and so on. It MUST stay in the load path, because the write ->
+//     autoReload -> reloadFromDisk cycle re-reads these paths; drop it
+//     and a freshly-picked model (or any other ScopeGlobal write) never
+//     round-trips back into memory, so the selection silently reverts
+//     to the project default on the next reload.
+//
+// The data store is prepended (lowest priority) so project configs
+// still win any field they both define.
 func lookupConfigs(cwd string) []string {
-	// A clean start reads only the global configs, which live in its
-	// scratch directory: what onboarding writes there still applies.
 	if IsClean() {
 		return []string{GlobalConfig(), shellConfigSibling(GlobalConfig()), GlobalConfigData()}
 	}
-
-	// Prepend global user config and machine-owned data JSON. Only the user
-	// config directory contributes a crushrc; the data directory is writable
-	// machine state and must never be executed as Bash. Missing files are
-	// skipped when loaded.
-	configPaths := []string{
-		systemConfigPath,
-		GlobalConfig(),
-		shellConfigSibling(GlobalConfig()),
-		GlobalConfigData(),
-	}
+	configPaths := []string{GlobalConfigData()}
 
 	// Ordered high-to-low priority within a directory. LookupBounded returns
 	// matches in this order, and the later reverse + merge make the earliest
@@ -1282,7 +1293,7 @@ func lookupConfigs(cwd string) []string {
 
 	foundConfigs, err := fsext.LookupBounded(cwd, ProjectBoundary(cwd), configNames...)
 	if err != nil {
-		// returns at least default configs
+		// Still return the app data store so ScopeGlobal writes round-trip.
 		return configPaths
 	}
 
@@ -1310,7 +1321,7 @@ func ProjectPluginsDir(cwd string) string {
 // lookupPlugins returns plugin scripts in load order: global first, then the
 // project's.
 func lookupPlugins(cwd string) []string {
-	return plugins.Scripts(plugins.GlobalRoot(GlobalConfig()), ProjectPluginsDir(cwd))
+	return plugins.Scripts(ProjectPluginsDir(cwd))
 }
 
 // isShellConfig reports whether a config path is executed as Bash rather

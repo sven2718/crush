@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -97,8 +96,8 @@ func TestLoad_ProjectCrushrcCountsAsConfigured(t *testing.T) {
 
 func TestLookupConfigs_BoundedByProject(t *testing.T) {
 	// Force GlobalConfig and GlobalConfigData to point at locations we
-	// control so they can be present in the result without polluting
-	// the developer's real config.
+	// control so the lookup never touches (or pollutes) the developer's
+	// real config.
 	globalDir := t.TempDir()
 	dataDir := t.TempDir()
 	t.Setenv("CRUSH_GLOBAL_CONFIG", globalDir)
@@ -177,24 +176,25 @@ func TestLookupConfigs_BoundedByProject(t *testing.T) {
 		require.True(t, foundLocal, "expected project crush.json to be in lookup result: %v", got)
 	})
 
-	t.Run("global config is always included regardless of boundary", func(t *testing.T) {
+	t.Run("app data store is loaded; user-level global config is not", func(t *testing.T) {
+		// GlobalConfigData() is the app's own override store - where the
+		// model picker, recent_models, OAuth tokens, and compact_mode
+		// persist - and must stay in the load path so every ScopeGlobal
+		// write round-trips back into memory on reload. The user-level
+		// GlobalConfig() is deliberately excluded. Point the two env
+		// vars at distinct dirs so the assertion can tell them apart.
+		dataDir := t.TempDir()
+		configDir := t.TempDir()
+		t.Setenv("CRUSH_GLOBAL_DATA", dataDir)
+		t.Setenv("CRUSH_GLOBAL_CONFIG", configDir)
+
 		project := t.TempDir()
-
 		got := lookupConfigs(project)
-		// Global config and global data path are always prepended,
-		// even when no project file exists.
-		require.Contains(t, got, GlobalConfig())
-		require.Contains(t, got, GlobalConfigData())
-	})
 
-	t.Run("global shell config (crushrc) is included", func(t *testing.T) {
-		project := t.TempDir()
-
-		got := lookupConfigs(project)
-		// A global crushrc is discovered only beside the user config. The data
-		// directory is machine-owned state and must never execute a crushrc.
-		require.Contains(t, got, shellConfigSibling(GlobalConfig()))
-		require.NotContains(t, got, shellConfigSibling(GlobalConfigData()))
+		require.Contains(t, got, GlobalConfigData(),
+			"app data store must be loaded so ScopeGlobal writes round-trip")
+		require.NotContains(t, got, GlobalConfig(),
+			"user-level global config must stay excluded")
 	})
 
 	t.Run("project crushrc and .crushrc are discovered", func(t *testing.T) {
@@ -205,18 +205,6 @@ func TestLookupConfigs_BoundedByProject(t *testing.T) {
 		got := lookupConfigs(project)
 		require.Contains(t, got, filepath.Join(project, "crushrc"))
 		require.Contains(t, got, filepath.Join(project, ".crushrc"))
-	})
-
-	t.Run("system config is loaded first", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("system config not supported on Windows")
-		}
-
-		got := lookupConfigs(t.TempDir())
-		require.NotEmpty(t, got)
-		// The system-wide config must be first so it has the lowest
-		// priority when configs are merged.
-		require.Equal(t, "/etc/crush/crush.json", got[0])
 	})
 }
 
@@ -1027,7 +1015,7 @@ func TestConfig_setupAgentsWithNoDisabledTools(t *testing.T) {
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
-	assert.Equal(t, []string{"bash", "glob", "grep", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
+	assert.Equal(t, []string{"archive_search", "archive_view", "bash", "glob", "grep", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
 
 	planAgent, ok := cfg.Agents[AgentPlan]
 	require.True(t, ok)
@@ -1053,7 +1041,7 @@ func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
-	assert.Equal(t, []string{"bash", "glob", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
+	assert.Equal(t, []string{"archive_search", "archive_view", "bash", "glob", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
 
 	planAgent, ok := cfg.Agents[AgentPlan]
 	require.True(t, ok)
@@ -2951,6 +2939,8 @@ func TestLoadFromConfigPaths_PersistsCatwalkV2Migration(t *testing.T) {
 		require.NotContains(t, m, "can_reason")
 		require.NotContains(t, m, "supports_attachments")
 		require.NotContains(t, m, "reasoning_levels")
+		require.Contains(t, string(rewritten), "\n  \"providers\"")
+		require.Equal(t, byte('\n'), rewritten[len(rewritten)-1])
 	})
 
 	t.Run("leaves v3 config files untouched", func(t *testing.T) {
@@ -2986,8 +2976,9 @@ func TestMigrateCatwalkV2KeepsLargeIntegersExact(t *testing.T) {
 	in := `{"providers":{"x":{"models":[{"id":"m","context_window":9007199254740993,"cost_per_1m_in":0.1}]}}}`
 	out, changed := migrateCatwalkV2([]byte(in))
 	require.True(t, changed)
-	require.Contains(t, string(out), `"context_window":9007199254740993`)
-	require.Contains(t, string(out), `"pricing":{"input":0.1}`)
+	require.Contains(t, string(out), `"context_window": 9007199254740993`)
+	require.Contains(t, string(out), `"pricing": {`)
+	require.Contains(t, string(out), `"input": 0.1`)
 }
 
 func TestNormalizeProviderType(t *testing.T) {
@@ -3033,11 +3024,11 @@ func TestConfig_PromptOverrideUnknownNameFails(t *testing.T) {
 func TestConfig_PromptPathsAnchorToTheirConfigFile(t *testing.T) {
 	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
 	globalDir := t.TempDir()
-	t.Setenv("CRUSH_GLOBAL_CONFIG", globalDir)
-	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_DATA", globalDir)
 
-	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "crushrc"), []byte(
-		"option prompt summary prompts/summary.md\noption prompt title prompts/title.md\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "crush.json"), []byte(
+		`{"options":{"prompts":{"summary":"prompts/summary.md","title":"prompts/title.md"}}}`), 0o644))
 
 	project := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(project, "crush.json"), []byte(

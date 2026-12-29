@@ -431,6 +431,7 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 
 	if continueSessionID != "" || useLast {
 		slog.Info("Continuing session for non-interactive run", "session_id", sess.ID)
+
 	} else {
 		slog.Info("Created session for non-interactive run", "session_id", sess.ID)
 	}
@@ -677,37 +678,37 @@ func grokSmallModel(pc config.ProviderConfig) *catwalk.Model {
 func (app *App) setupEvents() {
 	ctx, cancel := context.WithCancel(app.globalCtx)
 	app.eventsCtx = ctx
-	app.subscribe(ctx, "sessions", app.Sessions.Subscribe)
-	app.subscribe(ctx, "messages", app.Messages.Subscribe)
-	app.subscribeMustDeliver(ctx, "permissions", app.Permissions.Subscribe)
-	app.subscribeMustDeliver(ctx, "permissions-notifications", app.Permissions.SubscribeNotifications)
-	app.subscribeMustDeliver(ctx, "question-batches", app.Questions.Subscribe)
-	app.subscribeMustDeliver(ctx, "question-notifications", app.Questions.SubscribeNotifications)
+	subscribe(app, ctx, "sessions", app.Sessions.Subscribe)
+	subscribe(app, ctx, "messages", app.Messages.Subscribe)
+	subscribeMustDeliver(app, ctx, "permissions", app.Permissions.Subscribe)
+	subscribeMustDeliver(app, ctx, "permissions-notifications", app.Permissions.SubscribeNotifications)
+	subscribeMustDeliver(app, ctx, "question-batches", app.Questions.Subscribe)
+	subscribeMustDeliver(app, ctx, "question-notifications", app.Questions.SubscribeNotifications)
 	// SSH credential prompts hang a running ssh command if lost, so
 	// the fan-in must not drop them.
-	app.subscribeMustDeliver(ctx, "ssh-prompts", app.SSHPrompts.Subscribe)
-	app.subscribeMustDeliver(ctx, "ssh-notifications", app.SSHPrompts.SubscribeNotifications)
-	app.subscribeMustDeliver(ctx, "permissions-mode", app.Permissions.SubscribeModeChanges)
-	app.subscribeMustDeliver(ctx, "terminal-sessions", app.Terminal.Subscribe)
+	subscribeMustDeliver(app, ctx, "ssh-prompts", app.SSHPrompts.Subscribe)
+	subscribeMustDeliver(app, ctx, "ssh-notifications", app.SSHPrompts.SubscribeNotifications)
+	subscribeMustDeliver(app, ctx, "permissions-mode", app.Permissions.SubscribeModeChanges)
+	subscribeMustDeliver(app, ctx, "terminal-sessions", app.Terminal.Subscribe)
 	// Terminal calls forwarded to a client stall the agent if lost.
-	app.subscribeMustDeliver(ctx, "terminal-calls", app.Terminal.SubscribeCalls)
-	app.subscribe(ctx, "history", app.History.Subscribe)
-	app.subscribe(ctx, "agent-notifications", app.agentNotifications.Subscribe)
+	subscribeMustDeliver(app, ctx, "terminal-calls", app.Terminal.SubscribeCalls)
+	subscribe(app, ctx, "history", app.History.Subscribe)
+	subscribe(app, ctx, "agent-notifications", app.agentNotifications.Subscribe)
 	// Pinentry transitions are rare and drive the terminal handover, so
 	// they must not be dropped: a lost release/restore would leave the
 	// terminal in the wrong state. The same goes for integrated pinentry
 	// credential prompts, which hang a GPG command if lost.
-	app.subscribeMustDeliver(ctx, "pinentry", app.Pinentry.Subscribe)
-	app.subscribeMustDeliver(ctx, "pinentry-prompts", app.PinentryPrompts.Subscribe)
-	app.subscribeMustDeliver(ctx, "pinentry-notifications", app.PinentryPrompts.SubscribeNotifications)
-	app.subscribeMustDeliver(ctx, "run-completions", app.runCompletions.Subscribe)
-	app.subscribe(ctx, "mcp", app.MCPManager.SubscribeEvents)
-	app.subscribe(ctx, "mcp-channels", app.ChannelEvents)
-	app.subscribe(ctx, "lsp", app.LSPManager.SubscribeEvents)
-	app.subscribe(ctx, "tool-progress", app.toolProgress.Subscribe)
-	app.subscribe(ctx, "prompt-queues", app.queueChanges.Subscribe)
+	subscribeMustDeliver(app, ctx, "pinentry", app.Pinentry.Subscribe)
+	subscribeMustDeliver(app, ctx, "pinentry-prompts", app.PinentryPrompts.Subscribe)
+	subscribeMustDeliver(app, ctx, "pinentry-notifications", app.PinentryPrompts.SubscribeNotifications)
+	subscribeMustDeliver(app, ctx, "run-completions", app.runCompletions.Subscribe)
+	subscribe(app, ctx, "mcp", app.MCPManager.SubscribeEvents)
+	subscribe(app, ctx, "mcp-channels", app.ChannelEvents)
+	subscribe(app, ctx, "lsp", app.LSPManager.SubscribeEvents)
+	subscribe(app, ctx, "tool-progress", app.toolProgress.Subscribe)
+	subscribe(app, ctx, "prompt-queues", app.queueChanges.Subscribe)
 	if app.Skills != nil {
-		app.subscribe(ctx, "skills", app.Skills.SubscribeEvents)
+		subscribe(app, ctx, "skills", app.Skills.SubscribeEvents)
 	}
 	cleanupFunc := func(context.Context) error {
 		cancel()
@@ -808,7 +809,7 @@ func queueCoalesceKey(ev pubsub.Event[notify.QueueChanged]) string {
 // exits when ctx is cancelled or the upstream channel closes. It is a
 // generic method (Go 1.27) so it can live in the App namespace while still
 // inferring the upstream event type T.
-func (app *App) subscribe[T any](
+func subscribe[T any](app *App,
 	ctx context.Context,
 	name string,
 	subscriber func(context.Context) <-chan pubsub.Event[T],
@@ -837,14 +838,10 @@ func (app *App) subscribe[T any](
 	})
 }
 
-// subscribeMustDeliver is the bounded-blocking fan-in variant of
-// [App.subscribe]: it re-publishes upstream events onto the shared
-// app.events broker using PublishMustDeliver instead of Publish. Use
-// this for terminal events that subscribers cannot tolerate losing —
-// notably RunComplete, which is the authoritative end-of-run signal
-// for `crush run`. A lossy fan-in here can drop the only terminal
-// event and hang non-interactive clients waiting on it.
-func (app *App) subscribeMustDeliver[T any](
+// subscribeMustDeliver is the bounded-blocking fan-in variant for events
+// that subscribers cannot tolerate losing, such as credential prompts and
+// run-completion signals.
+func subscribeMustDeliver[T any](app *App,
 	ctx context.Context,
 	name string,
 	subscriber func(context.Context) <-chan pubsub.Event[T],

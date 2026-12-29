@@ -118,6 +118,7 @@ func TestPluginCatalogFailureWhileSignedInAllowsStart(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(dataPath), 0o700))
 	require.NoError(t, os.WriteFile(dataPath, []byte(`{"providers":{"signedin-sub":{"oauth":{"access_token":"expired","refresh_token":"rt","expires_in":60,"expires_at":1}}}}`), 0o600))
 
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, "crush.json"), []byte(`{"options":{"disable_default_providers":true}}`), 0o644))
 	store, err := config.Load(t.Context(), workDir, t.TempDir(), false)
 	require.NoError(t, err)
 

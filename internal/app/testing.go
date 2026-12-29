@@ -51,33 +51,33 @@ func NewForTest(ctx context.Context) *App {
 
 	eventsCtx, cancel := context.WithCancel(ctx)
 	app.eventsCtx = eventsCtx
-	app.subscribeMustDeliver(eventsCtx, "permissions",
+	subscribeMustDeliver(app, eventsCtx, "permissions",
 		app.Permissions.Subscribe)
-	app.subscribeMustDeliver(eventsCtx, "permissions-notifications",
+	subscribeMustDeliver(app, eventsCtx, "permissions-notifications",
 		app.Permissions.SubscribeNotifications)
-	app.subscribeMustDeliver(eventsCtx, "question-batches",
+	subscribeMustDeliver(app, eventsCtx, "question-batches",
 		app.Questions.Subscribe)
-	app.subscribeMustDeliver(eventsCtx, "question-notifications",
+	subscribeMustDeliver(app, eventsCtx, "question-notifications",
 		app.Questions.SubscribeNotifications)
-	app.subscribeMustDeliver(eventsCtx, "terminal-sessions",
+	subscribeMustDeliver(app, eventsCtx, "terminal-sessions",
 		app.Terminal.Subscribe)
-	app.subscribeMustDeliver(eventsCtx, "terminal-calls",
+	subscribeMustDeliver(app, eventsCtx, "terminal-calls",
 		app.Terminal.SubscribeCalls)
-	app.subscribeMustDeliver(eventsCtx, "ssh-prompts",
+	subscribeMustDeliver(app, eventsCtx, "ssh-prompts",
 		app.SSHPrompts.Subscribe)
-	app.subscribeMustDeliver(eventsCtx, "ssh-notifications",
+	subscribeMustDeliver(app, eventsCtx, "ssh-notifications",
 		app.SSHPrompts.SubscribeNotifications)
-	app.subscribeMustDeliver(eventsCtx, "pinentry-prompts",
+	subscribeMustDeliver(app, eventsCtx, "pinentry-prompts",
 		app.PinentryPrompts.Subscribe)
-	app.subscribeMustDeliver(eventsCtx, "pinentry-notifications",
+	subscribeMustDeliver(app, eventsCtx, "pinentry-notifications",
 		app.PinentryPrompts.SubscribeNotifications)
-	app.subscribe(eventsCtx, "agent-notifications",
+	subscribe(app, eventsCtx, "agent-notifications",
 		app.agentNotifications.Subscribe)
-	app.subscribe(eventsCtx, "run-completions",
+	subscribe(app, eventsCtx, "run-completions",
 		app.runCompletions.Subscribe)
-	app.subscribe(eventsCtx, "tool-progress",
+	subscribe(app, eventsCtx, "tool-progress",
 		app.toolProgress.Subscribe)
-	app.subscribe(eventsCtx, "prompt-queues",
+	subscribe(app, eventsCtx, "prompt-queues",
 		app.queueChanges.Subscribe)
 	app.cleanupFuncs = append(app.cleanupFuncs, func(context.Context) error {
 		cancel()
