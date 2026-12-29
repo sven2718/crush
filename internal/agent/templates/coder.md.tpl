@@ -385,13 +385,25 @@ Adapt verbosity to match the work completed:
 </final_answers>
 {{end}}
 <env>
+This system prompt is rebuilt fresh from `coder.md.tpl` in the
+Crush source tree (NOT from a project-local AGENTS.md or CLAUDE.md;
+those, if configured, are loaded into the <memory> section below
+as context-file content but do not define the prompt's framing).
+The values in this block and in <loaded_skills> below reflect state
+as of THIS step, not session start: a `load_skill` call in step N
+shows up in <loaded_skills> at step N+1, and `Today's date` rolls
+across midnight in a multi-day conversation.  `Git status` is the
+exception: it is the snapshot captured when this conversation started
+and does not change as the session proceeds.
+
 Working directory: {{.WorkingDir}}
 Is directory a git repo: {{if .IsGitRepo}}yes{{else}}no{{end}}
-Platform: {{.Platform}}
+Platform: {{.Platform}}{{if .Hostname}}
+Host: {{.Hostname}}{{end}}
 Today's date: {{.Date}}
 {{if .GitStatus}}
 
-Git status (snapshot at conversation start - may be outdated):
+Git status:
 {{.GitStatus}}
 {{end}}
 </env>

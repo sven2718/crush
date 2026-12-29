@@ -3184,6 +3184,30 @@ func TestConfig_PromptPathsAnchorToTheirConfigFile(t *testing.T) {
 	require.Equal(t, "$TASK_PROMPT", prompts["task"], "$VARS are expanded on read")
 }
 
+func TestConfig_WorkspacePromptPathsAnchorToWorkspaceFile(t *testing.T) {
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+
+	project := t.TempDir()
+	workspaceDir := filepath.Join(project, ".crush")
+	require.NoError(t, os.MkdirAll(workspaceDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(workspaceDir, "crush.json"), []byte(
+		`{"options":{"prompts":{"coder":"systemprompt.md.tpl","task":"systemprompt-subagent.md.tpl"}}}`), 0o644))
+
+	cfg, err := Init(t.Context(), project, "", false)
+	require.NoError(t, err)
+	prompts := cfg.Config().Options.Prompts
+	require.Equal(t, filepath.Join(workspaceDir, "systemprompt.md.tpl"), prompts["coder"])
+	require.Equal(t, filepath.Join(workspaceDir, "systemprompt-subagent.md.tpl"), prompts["task"])
+
+	// Model changes reload the workspace file; relative prompt paths must
+	// retain the same anchoring they had during the initial load.
+	require.NoError(t, cfg.ReloadFromDisk(t.Context()))
+	prompts = cfg.Config().Options.Prompts
+	require.Equal(t, filepath.Join(workspaceDir, "systemprompt.md.tpl"), prompts["coder"])
+	require.Equal(t, filepath.Join(workspaceDir, "systemprompt-subagent.md.tpl"), prompts["task"])
+}
+
 // TestConfig_setupAgentsWithEnabledTools verifies that the opt-in tools stay
 // out by default and that enabled_tools adds back exactly the ones named.
 func TestConfig_setupAgentsWithEnabledTools(t *testing.T) {

@@ -22,7 +22,9 @@ import (
 	"github.com/charmbracelet/crush/internal/skills"
 )
 
-// Prompt represents a template-based prompt generator.
+// Prompt is a template-based system-prompt generator. Templates and their
+// includes are rendered when the coordinator builds the agent, not between
+// model steps.
 type Prompt struct {
 	name       string
 	template   *template.Template
@@ -44,12 +46,19 @@ type Prompt struct {
 }
 
 type PromptDat struct {
-	Provider           string
-	Model              string
-	Config             config.Config
-	WorkingDir         string
-	IsGitRepo          bool
-	Platform           string
+	Provider    string
+	Model       string
+	ModelName   string
+	ModelFamily string
+	Config      config.Config
+	WorkingDir  string
+	IsGitRepo   bool
+	Platform    string
+	// Hostname is the OS hostname of the machine Crush is running on
+	// (os.Hostname()).  Surfaced so a repo template can give the agent
+	// situational awareness of *where* it's executing - e.g. "am I on
+	// the prod box or my laptop?".  Empty if the OS lookup fails.
+	Hostname           string
 	Date               string
 	GitStatus          string
 	ContextFiles       []ContextFile
@@ -132,17 +141,12 @@ func WithSkillOverrides(disabled, enabled func(ctx context.Context) []string) Op
 	}
 }
 
-// NewPrompt parses promptTemplate up front, so a malformed template fails
-// here instead of on every turn that builds it.
+// NewPrompt validates promptTemplate up front, so a malformed template fails
+// at startup rather than on every turn that builds it.
 func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
-	t, err := template.New(name).Funcs(template.FuncMap{"join": strings.Join}).Parse(promptTemplate)
-	if err != nil {
-		return nil, fmt.Errorf("parsing %s prompt template: %w", name, err)
-	}
 	p := &Prompt{
-		name:     name,
-		template: t,
-		now:      time.Now,
+		name: name,
+		now:  time.Now,
 		// A plain text match is deliberately conservative: any template
 		// that could reach the field names it, so none goes without.
 		needsGitStatus: strings.Contains(promptTemplate, "GitStatus"),
@@ -150,22 +154,60 @@ func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
 	for _, opt := range opts {
 		opt(p)
 	}
+	t, err := template.New(name).Funcs(template.FuncMap{
+		"include": includeFunc(p.workingDir),
+		"join":    strings.Join,
+	}).Parse(promptTemplate)
+	if err != nil {
+		return nil, fmt.Errorf("parsing %s prompt template: %w", name, err)
+	}
+	p.template = t
 	return p, nil
 }
 
-// Build renders the prompt. omitTools names tools the agent is built
-// without for this model, so the prompt does not advertise them.
-func (p *Prompt) Build(ctx context.Context, provider, model string, store *config.ConfigStore, omitTools ...string) (string, error) {
+// Build renders the opening prompt. Omitting sessionContext collects a fresh
+// git snapshot; an explicit empty snapshot suppresses collection at startup.
+func (p *Prompt) Build(ctx context.Context, provider, model string, store *config.ConfigStore, sessionContext ...string) (string, error) {
+	return p.BuildForTools(ctx, provider, model, store, nil, sessionContext...)
+}
+
+// BuildForTools excludes tools unavailable on the selected model.
+func (p *Prompt) BuildForTools(ctx context.Context, provider, model string, store *config.ConfigStore, omitTools []string, sessionContext ...string) (string, error) {
+	var gitStatus string
+	if len(sessionContext) > 0 {
+		gitStatus = sessionContext[0]
+	}
 	var sb strings.Builder
-	d, err := p.promptData(ctx, provider, model, store, omitTools)
+	d, err := p.promptData(ctx, provider, model, store, len(sessionContext) > 0, gitStatus, omitTools)
 	if err != nil {
 		return "", err
 	}
 	if err := p.template.Execute(&sb, d); err != nil {
-		return "", fmt.Errorf("executing template: %w", err)
+		return "", fmt.Errorf("executing template %q: %w", p.name, err)
 	}
-
 	return sb.String(), nil
+}
+
+// includeFunc returns the implementation behind the `{{include "path"}}`
+// template helper: read a text file and splice its contents into the
+// rendered prompt.  Relative paths resolve against the prompt's working
+// directory (repo root in practice); absolute paths are honored as-is.
+// Includes are read when the coordinator builds or rebuilds the agent's
+// prompt, not between model steps.
+// A read failure aborts the build loudly: silently omitting a chunk of
+// the system prompt would produce subtly degraded agents that nobody
+// can diagnose.
+func includeFunc(workingDir string) func(string) (string, error) {
+	return func(path string) (string, error) {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(workingDir, path)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("include %q: %w", path, err)
+		}
+		return string(data), nil
+	}
 }
 
 func processFile(filePath string) *ContextFile {
@@ -244,7 +286,7 @@ func loadContextFiles(paths []string, store *config.ConfigStore) []ContextFile {
 	return out
 }
 
-func (p *Prompt) promptData(ctx context.Context, provider, model string, store *config.ConfigStore, omitTools []string) (PromptDat, error) {
+func (p *Prompt) promptData(ctx context.Context, provider, model string, store *config.ConfigStore, sessionBound bool, gitStatus string, omitTools []string) (PromptDat, error) {
 	workingDir := cmp.Or(p.workingDir, store.WorkingDir())
 	platform := cmp.Or(p.platform, runtime.GOOS)
 
@@ -291,28 +333,46 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		availSkillXML = skills.ToPromptXML(allSkills)
 	}
 
-	isGit := isGitRepo(store.WorkingDir())
-	data := PromptDat{
-		Provider:      provider,
-		Model:         model,
-		Config:        *cfg,
-		WorkingDir:    filepath.ToSlash(workingDir),
-		IsGitRepo:     isGit,
-		Platform:      platform,
-		Date:          p.now().Format("1/2/2006"),
-		AvailSkillXML: availSkillXML,
-		CanWrite:      p.canWrite,
-		Compact:       cfg.Options.UseCompactPrompt(),
-		ToolNames: slices.DeleteFunc(slices.Clone(p.toolNames), func(name string) bool {
-			return slices.Contains(omitTools, name)
-		}),
+	// os.Hostname() can fail (no portable guarantee a machine has a
+	// name); treat that as "unknown" and leave the field empty so a
+	// template can guard with {{if .Hostname}}.
+	hostname, _ := os.Hostname()
 
+	isGit := isGitRepo(store.WorkingDir())
+
+	// Resolve the human-readable model name from the provider's model
+	// list.  Falls back to the model ID when the lookup misses (e.g.
+	// ephemeral or unconfigured models), so the template always has a
+	// sensible label.
+	modelName := model
+	if m := cfg.GetModel(provider, model); m != nil && m.Name != "" {
+		modelName = m.Name
+	}
+
+	data := PromptDat{
+		Provider:           provider,
+		Model:              model,
+		ModelName:          modelName,
+		ModelFamily:        cfg.ModelFamily(provider, model),
+		Config:             *cfg,
+		WorkingDir:         filepath.ToSlash(workingDir),
+		IsGitRepo:          isGit,
+		Platform:           platform,
+		Hostname:           hostname,
+		Date:               p.now().Format("1/2/2006"),
+		AvailSkillXML:      availSkillXML,
+		CanWrite:           p.canWrite,
+		Compact:            cfg.Options.UseCompactPrompt(),
+		ToolNames:          slices.DeleteFunc(slices.Clone(p.toolNames), func(name string) bool { return slices.Contains(omitTools, name) }),
 		ContextFiles:       loadContextFiles(cfg.Options.ContextPaths, store),
 		GlobalContextFiles: loadContextFiles(cfg.Options.GlobalContextPaths, store),
 	}
-	if isGit && p.needsGitStatus {
+	if gitStatus != "" {
+		data.GitStatus = gitStatus
+	} else if isGit && p.needsGitStatus && !sessionBound {
+		// Sessionless contexts have no stored snapshot and collect one now.
 		var err error
-		data.GitStatus, err = getGitStatus(ctx, store.WorkingDir())
+		data.GitStatus, err = GetGitStatus(ctx, store.WorkingDir())
 		if err != nil {
 			return PromptDat{}, err
 		}
@@ -326,7 +386,14 @@ func isGitRepo(dir string) bool {
 	return err == nil
 }
 
+// GetGitStatus captures the current branch, working-tree status, and
+// recent commits for the git repository at dir.  Exported so the
+// session layer can snapshot it at conversation-start time.
 func getGitStatus(ctx context.Context, dir string) (string, error) {
+	return GetGitStatus(ctx, dir)
+}
+
+func GetGitStatus(ctx context.Context, dir string) (string, error) {
 	branch := getGitBranch(dir)
 	// Nobody approved these commands, so git runs hardened, and not at all
 	// unless the repository's config is known to be inert.

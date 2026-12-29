@@ -101,7 +101,7 @@ func testEnv(t *testing.T) fakeEnv {
 	require.NoError(t, err)
 
 	q := db.New(conn)
-	sessions := session.NewService(q, conn)
+	sessions := session.NewService(q, conn, "")
 	messages := message.NewService(q)
 	memory := ledger.NewService(q)
 
@@ -211,7 +211,7 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small fantasy.LanguageModel
 	// walk. The cassettes were recorded without that cap.
 	cfg.Config().Tools.Ls = config.ToolLs{}
 
-	systemPrompt, err := prompt.Build(context.TODO(), large.Provider(), large.Model(), cfg)
+	systemPrompt, err := prompt.Build(context.TODO(), large.Provider(), large.Model(), cfg, "")
 	if err != nil {
 		return nil, err
 	}

@@ -50,6 +50,14 @@ func ProjectNeedsInitialization(store *ConfigStore) (bool, error) {
 		return false, fmt.Errorf("failed to check init flag file: %w", err)
 	}
 
+	// Fork-only: if the repo already has a system-prompt template we treat
+	// it as initialized (our setup is managed via systemprompt.md.tpl and
+	// .crush/ rather than upstream's onboarding wizard).
+	systemPromptPath := filepath.Join(cfg.Options.DataDirectory, "systemprompt.md.tpl")
+	if _, err := os.Stat(systemPromptPath); err == nil {
+		return false, nil
+	}
+
 	someContextFileExists, err := contextPathsExist(store.WorkingDir())
 	if err != nil {
 		return false, fmt.Errorf("failed to check for context files: %w", err)

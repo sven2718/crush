@@ -268,12 +268,10 @@ type coordinator struct {
 	skillsMgr    *skills.Manager
 	skillTracker *skills.Tracker
 
-	// prompts holds each main agent's prompt template, and skillKeys the
-	// skill toggle state its system prompt was last built with, so a
-	// toggle rebuilds the prompt on the next turn. Guarded by skillKeysMu.
+	// Keep just the last render per main agent. Frozen prompts live on sessions.
 	prompts     map[string]*prompt.Prompt
-	skillKeys   map[string]string
-	skillKeysMu sync.Mutex
+	promptMu    sync.Mutex
+	promptCache map[string]promptRender
 
 	// promptTexts is every prompt's text, read once at startup.
 	promptTexts map[string]string
@@ -429,11 +427,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		config.AgentCoder: coderPrompt,
 		config.AgentPlan:  planSystemPrompt,
 	}
-	key := c.skillToggleKey(ctx)
-	c.skillKeys = map[string]string{
-		config.AgentCoder: key,
-		config.AgentPlan:  key,
-	}
+	c.promptCache = make(map[string]promptRender)
 
 	c.mainAgent = agent
 	c.mainAgentName = config.AgentCoder
@@ -495,8 +489,8 @@ func (c *coordinator) upgradeIfIdle() {
 	}
 	// Every run rebuilds its tools, but not the system prompt that names
 	// them. A run that finds the new tools waits here for the new prompt.
-	c.skillKeysMu.Lock()
-	defer c.skillKeysMu.Unlock()
+	c.promptMu.Lock()
+	defer c.promptMu.Unlock()
 	c.upgraded.Store(true)
 	for name := range c.prompts {
 		p, err := c.mainPrompt(c.cfg.Config().Agents[name])
@@ -557,9 +551,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 		}
 	}
 
-	// refresh models before each run. Snapshot the agent first: the run,
-	// its model settings, and the model refresh below must all target the
-	// same agent even if SetMainAgent swaps the main agent mid-flight.
+	// Snapshot the agent so the run and its refresh survive SetMainAgent.
 	agent, agentName := c.activeAgent()
 	model, err := c.modelForSession(ctx, sessionID)
 	if err != nil {
@@ -568,8 +560,9 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	if err := c.updateAgentModels(ctx, agent, agentName, model); err != nil {
 		return nil, fmt.Errorf("failed to update models: %w", err)
 	}
-	if err := c.refreshSkillPrompt(ctx, agent, agentName); err != nil {
-		slog.Error("Failed to rebuild system prompt after skill toggle", "error", err)
+	systemPrompt, err := c.promptForTurn(ctx, agentName, sessionID, model)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build system prompt: %w", err)
 	}
 	maxTokens := model.CatwalkCfg.DefaultMaxTokens
 	if model.ModelCfg.MaxTokens != 0 {
@@ -620,6 +613,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 			ClientID:          clientIDFromContext(ctx),
 			Channel:           channel,
 			Prompt:            prompt,
+			systemPrompt:      systemPrompt,
 			HostContext:       c.hostContext.Get(),
 			Report:            report,
 			HiddenUserMessage: message.HiddenUserMessage(ctx),
@@ -1123,7 +1117,7 @@ func mergeCallOptions(model Model, cfg config.ProviderConfig, sessionID string) 
 // skillOverrideOptions returns the prompt options carrying the
 // repository-scoped skill toggle overrides. They read the DB at Build
 // time, the same point where the config's disabled list is applied;
-// refreshSkillPrompt rebuilds on the next turn after a toggle.
+// promptForTurn rebuilds on the next turn after a toggle.
 func (c *coordinator) skillOverrideOptions() []prompt.Option {
 	disabled := func(ctx context.Context) []string {
 		names, err := c.sessions.SkillsDisabled(ctx)
@@ -1169,30 +1163,37 @@ func (c *coordinator) skillToggleKey(ctx context.Context) string {
 	return fmt.Sprint(configDisabled, repoDisabled, repoEnabled)
 }
 
-// refreshSkillPrompt rebuilds the agent's system prompt when the skill
-// toggles changed since it was last built, so a toggle applies from the
-// next turn. Otherwise the prompt is left alone, keeping the provider's
-// prompt cache warm.
-func (c *coordinator) refreshSkillPrompt(ctx context.Context, agent SessionAgent, name string) error {
-	key := c.skillToggleKey(ctx)
+type promptRender struct {
+	sessionID, provider, model, toggles string
+	text                                string
+}
 
-	c.skillKeysMu.Lock()
-	defer c.skillKeysMu.Unlock()
-	p, ok := c.prompts[name]
-	if !ok {
-		return nil
+// Render against the turn's pinned model, not the process default. The agent
+// is shared by concurrent sessions, so the result travels with the call.
+func (c *coordinator) promptForTurn(ctx context.Context, name, sessionID string, model Model) (string, error) {
+	c.promptMu.Lock()
+	p := c.prompts[name]
+	c.promptMu.Unlock()
+	if p == nil {
+		return "", nil
 	}
-	if c.skillKeys[name] == key {
-		return nil
+	sess, err := c.sessions.Get(ctx, sessionID)
+	if err != nil || sess.SystemPrompt != "" {
+		return sess.SystemPrompt, err
 	}
-	model := agent.Model()
-	systemPrompt, err := p.Build(ctx, model.Model.Provider(), model.Model.Model(), c.cfg, c.omittedTools(model)...)
+	provider, id := model.ModelCfg.Provider, model.ModelCfg.Model
+	toggles := c.skillToggleKey(ctx)
+	c.promptMu.Lock()
+	defer c.promptMu.Unlock()
+	if r, ok := c.promptCache[name]; ok && r.sessionID == sessionID && r.provider == provider && r.model == id && r.toggles == toggles {
+		return r.text, nil
+	}
+	text, err := p.BuildForTools(ctx, provider, id, c.cfg, c.omittedTools(model), append([]string{sess.GitStatus}, sess.LoadedSkills...)...)
 	if err != nil {
-		return err
+		return "", err
 	}
-	agent.SetSystemPrompt(systemPrompt)
-	c.skillKeys[name] = key
-	return nil
+	c.promptCache[name] = promptRender{sessionID, provider, id, toggles, text}
+	return text, nil
 }
 
 func (c *coordinator) completionPublisher(agentID string) pubsub.Publisher[notify.RunComplete] {
@@ -1276,14 +1277,22 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 	// as the task subagents rebuilt on every turn, use a group of their own.
 	initCtx := context.WithoutCancel(ctx)
 
-	ready.Go(func() error {
-		systemPrompt, err := prompt.Build(initCtx, large.Model.Provider(), large.Model.Model(), c.cfg, c.omittedTools(large)...)
-		if err != nil {
-			return err
-		}
-		result.SetSystemPrompt(systemPrompt)
-		return nil
-	})
+	// Main agents don't know their session or model until the turn starts.
+	if isSubAgent {
+		ready.Go(func() error {
+			// Use ModelCfg's provider id (e.g. "deepseek-v4") rather than
+			// fantasy.LanguageModel.Provider() (which returns the fantasy
+			// *type*, e.g. "openai-compat").  ModelOverrides is keyed on
+			// the id form, so reading the wrong one silently misses the
+			// {{.ModelFamily}} lookup for every openai-compat provider.
+			systemPrompt, err := prompt.BuildForTools(initCtx, large.ModelCfg.Provider, large.ModelCfg.Model, c.cfg, c.omittedTools(large), "")
+			if err != nil {
+				return err
+			}
+			result.SetSystemPrompt(systemPrompt)
+			return nil
+		})
+	}
 
 	ready.Go(func() error {
 		tools, err := c.buildTools(initCtx, agent, isSubAgent, large)

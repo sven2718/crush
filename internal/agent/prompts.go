@@ -73,9 +73,10 @@ func promptPath(store *config.ConfigStore, name string) string {
 	return filepathext.SmartJoin(store.WorkingDir(), prompt.ExpandPath(opts.Prompts[name], store))
 }
 
-// loadPromptTexts reads every prompt once, built-in or replaced, so a
-// missing file or a broken template fails at startup, and a file moved or
-// deleted mid-session cannot later break compaction, titles, or sub-agents.
+// loadPromptTexts reads and validates every prompt at startup. Title and
+// summary use this stable snapshot so moving or deleting their files during a
+// session cannot break those lazy operations. Interactive templates are read
+// afresh by newPrompt when the coordinator rebuilds them, permitting live edits.
 func loadPromptTexts(store *config.ConfigStore) (map[string]string, error) {
 	texts := make(map[string]string, len(config.PromptNames))
 	for _, name := range config.PromptNames {
@@ -103,9 +104,11 @@ func promptOrBuiltin(texts map[string]string, name string) string {
 	return string(builtinPrompts[name])
 }
 
-// newPrompt builds a templated prompt from the text read at startup.
+// newPrompt loads the current interactive template. The coordinator rebuilds
+// prompts on every turn and whenever a step needs fresh skill state, so repo
+// templates and their included files remain live-editable.
 func (c *coordinator) newPrompt(name string, opts ...prompt.Option) (*prompt.Prompt, error) {
-	return prompt.NewPrompt(name, promptOrBuiltin(c.promptTexts, name), opts...)
+	return loadPrompt(c.cfg, name, opts...)
 }
 
 // templatedPrompts are the prompts rendered as Go templates. Title and
@@ -126,10 +129,20 @@ func loadPrompt(store *config.ConfigStore, name string, opts ...prompt.Option) (
 	return prompt.NewPrompt(name, text, opts...)
 }
 
+// CoderPrompt and TaskPrompt expose configured prompt construction to the
+// prompt-dump command.
+func CoderPrompt(store *config.ConfigStore, opts ...prompt.Option) (*prompt.Prompt, error) {
+	return loadPrompt(store, "coder", opts...)
+}
+
+func TaskPrompt(store *config.ConfigStore, opts ...prompt.Option) (*prompt.Prompt, error) {
+	return loadPrompt(store, "task", opts...)
+}
+
 func InitializePrompt(store *config.ConfigStore) (string, error) {
 	systemPrompt, err := loadPrompt(store, "initialize")
 	if err != nil {
 		return "", err
 	}
-	return systemPrompt.Build(context.Background(), "", "", store)
+	return systemPrompt.Build(context.Background(), "", "", store, "")
 }

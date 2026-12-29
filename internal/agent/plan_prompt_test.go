@@ -48,7 +48,7 @@ func TestPlanPromptListsConfiguredTools(t *testing.T) {
 			prompt.WithToolNames(c.effectiveToolNames(planCfg, false)),
 		)
 		require.NoError(t, err)
-		systemPrompt, err := p.Build(context.Background(), "mock", "mock-model", cfg)
+		systemPrompt, err := p.Build(context.Background(), "mock", "mock-model", cfg, "")
 		require.NoError(t, err)
 		return systemPrompt
 	}

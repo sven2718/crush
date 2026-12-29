@@ -114,25 +114,37 @@ func TestRunWaitsForMCPOnlyWhenNonInteractive(t *testing.T) {
 	})
 }
 
-func TestRefreshSkillPromptRebuildsOnlyAfterToggle(t *testing.T) {
+func TestPromptForTurnUsesSessionModelAndSkillToggles(t *testing.T) {
 	t.Parallel()
 
 	coord := newGateTestCoordinator(t, true)
 	require.NoError(t, coord.readyWg.Wait())
 
-	p, err := loadPrompt(coord.cfg, "coder", coord.skillOverrideOptions()...)
+	ctx := t.Context()
+	p, err := prompt.NewPrompt("coder", "{{.ModelName}}:{{.GitStatus}} {{.AvailSkillXML}}", coord.skillOverrideOptions()...)
 	require.NoError(t, err)
 	coord.prompts = map[string]*prompt.Prompt{config.AgentCoder: p}
-	coord.skillKeys = map[string]string{config.AgentCoder: coord.skillToggleKey(t.Context())}
-
-	agent := coord.mainAgent.(*sessionAgent)
-	agent.SetSystemPrompt("stale")
-
-	require.NoError(t, coord.refreshSkillPrompt(t.Context(), agent, config.AgentCoder))
-	require.Equal(t, "stale", agent.systemPrompt.Get(), "unchanged toggles must keep the prompt")
-
-	require.NoError(t, coord.sessions.SetSkillDisabled(t.Context(), "crush-config", true, false))
-	require.NoError(t, coord.refreshSkillPrompt(t.Context(), agent, config.AgentCoder))
-	require.NotEqual(t, "stale", agent.systemPrompt.Get(), "a toggle must rebuild the prompt")
-	require.NotContains(t, agent.systemPrompt.Get(), "<name>crush-config</name>")
+	coord.promptCache = make(map[string]promptRender)
+	sess, err := coord.sessions.Create(ctx, "first")
+	require.NoError(t, err)
+	model := coord.mainAgent.Model()
+	render := func() string {
+		t.Helper()
+		text, err := coord.promptForTurn(ctx, config.AgentCoder, sess.ID, model)
+		require.NoError(t, err)
+		return text
+	}
+	model.ModelCfg.Model = "other"
+	require.Contains(t, render(), "other:")
+	model.ModelCfg.Model = "mock-model"
+	require.Contains(t, render(), "Mock:")
+	sess, err = coord.sessions.Create(ctx, "second")
+	require.NoError(t, err)
+	sess.GitStatus = "second snapshot"
+	_, err = coord.sessions.Save(ctx, sess)
+	require.NoError(t, err)
+	require.Contains(t, render(), "Mock:second snapshot")
+	require.Contains(t, render(), "<name>crush-config</name>")
+	require.NoError(t, coord.sessions.SetSkillDisabled(ctx, "crush-config", true, false))
+	require.NotContains(t, render(), "<name>crush-config</name>")
 }

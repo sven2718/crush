@@ -87,6 +87,10 @@ type SessionAgentCall struct {
 	ClientID          string
 	Channel           string
 	HiddenUserMessage bool
+	// Main agents render their system prompt for this session and model.
+	systemPrompt string
+	// Resume retries a failed turn without persisting its user prompt again.
+	Resume bool
 	// QueueOnly delivers the call only into an active turn; on an idle
 	// session Run returns ErrSessionIdle instead of starting one.
 	QueueOnly bool
@@ -950,13 +954,6 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		fantasy.WithTools(agentTools...),
 		fantasy.WithUserAgent(userAgent),
 	)
-
-	sessionLock := sync.Mutex{}
-	a.discardPendingPreview(ctx, call.SessionID)
-	currentSession, err := a.sessions.Get(ctx, call.SessionID)
-	if err != nil {
-		return turnOutcome{err: fmt.Errorf("failed to get session: %w", err)}
-	}
 
 	msgs, err := a.getSessionMessages(ctx, currentSession)
 	if err != nil {

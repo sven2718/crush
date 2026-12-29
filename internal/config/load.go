@@ -278,6 +278,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 			return nil, fmt.Errorf("invalid JSON in config file %s", store.workspacePath)
 		}
 		wsData = migrateCatwalkV2File(store.workspacePath, wsData)
+		wsData = anchorPromptPaths(wsData, filepath.Dir(store.workspacePath))
 		merged, mergeErr := loadFromBytes(append([][]byte{mustMarshalConfig(cfg)}, wsData))
 		if mergeErr == nil {
 			// Preserve defaults that setDefaults already applied.
@@ -972,6 +973,7 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 
 	slices.Sort(c.Options.ContextPaths)
 	c.Options.ContextPaths = slices.Compact(c.Options.ContextPaths)
+	c.Options.ContextPaths = filterCompetingContextPaths(workingDir, c.Options.ContextPaths)
 
 	// Add the global skills directories if not already present.
 	for _, dir := range GlobalSkillsDirs(c.Options.GlobalSkillsPaths) {
@@ -1034,6 +1036,68 @@ func lspDefaultsManager() *powernapConfig.Manager {
 		powernapDefaults = m
 	})
 	return powernapDefaults
+}
+
+// filterCompetingContextPaths removes lower-priority instruction files when higher-priority ones are present.
+// For example, if AGENTS.md exists on disk, CLAUDE.md, CRUSH.md, and GEMINI.md are removed from the list.
+func filterCompetingContextPaths(workingDir string, paths []string) []string {
+	// Define groups in order of priority (1 highest, 4 lowest)
+	groups := map[string]int{
+		"agents.md": 1,
+		"crush.md":  2,
+		"claude.md": 3,
+		"gemini.md": 4,
+	}
+	// Track which groups have at least one existing file
+	groupExists := make(map[int]bool)
+	// Map each path to its group (0 for non-competing)
+	pathGroup := make([]int, len(paths))
+	for i, p := range paths {
+		base := filepath.Base(p)
+		// Handle .local.md variant
+		if strings.HasSuffix(base, ".local.md") {
+			base = strings.TrimSuffix(base, ".local.md") + ".md"
+		}
+		if !strings.HasSuffix(base, ".md") {
+			// Not a .md file, keep
+			pathGroup[i] = 0
+			continue
+		}
+		key := strings.ToLower(base)
+		if group, ok := groups[key]; ok {
+			pathGroup[i] = group
+			// Check if file exists
+			fullPath := p
+			if !filepath.IsAbs(fullPath) {
+				fullPath = filepath.Join(workingDir, fullPath)
+			}
+			if _, err := os.Stat(fullPath); err == nil {
+				groupExists[group] = true
+			}
+		} else {
+			pathGroup[i] = 0
+		}
+	}
+	// Determine the highest priority group that exists
+	highestExistingGroup := 0
+	for group := 1; group <= 4; group++ {
+		if groupExists[group] {
+			highestExistingGroup = group
+			break // groups are in priority order, first found is highest
+		}
+	}
+	// If no competing files exist, return original list
+	if highestExistingGroup == 0 {
+		return paths
+	}
+	// Filter paths: keep non-competing or those in the highest existing group
+	filtered := make([]string, 0, len(paths))
+	for i, p := range paths {
+		if pathGroup[i] == 0 || pathGroup[i] == highestExistingGroup {
+			filtered = append(filtered, p)
+		}
+	}
+	return filtered
 }
 
 // applyLSPDefaults applies default values from powernap to LSP configurations

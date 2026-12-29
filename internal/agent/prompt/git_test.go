@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -91,6 +92,26 @@ func TestGetGitStatusReadsWorktreeBranch(t *testing.T) {
 	out, err := getGitStatus(context.Background(), linked)
 	require.NoError(t, err)
 	require.Contains(t, out, "Current branch: side-work\n")
+}
+
+func TestBuildUsesStoredGitStatusWithoutRefreshing(t *testing.T) {
+	t.Parallel()
+
+	dir := newRepo(t, "prompt-test")
+	store, err := config.Init(t.Context(), dir, "", false)
+	require.NoError(t, err)
+	p, err := NewPrompt("test", "{{.GitStatus}}", WithWorkingDir(dir))
+	require.NoError(t, err)
+
+	stored, err := p.Build(t.Context(), "", "", store, "session snapshot")
+	require.NoError(t, err)
+	require.Equal(t, "session snapshot", stored)
+
+	// Agent startup supplies an explicitly empty session snapshot. It must
+	// stay empty, not capture state that predates the eventual session.
+	initial, err := p.Build(t.Context(), "", "", store, "")
+	require.NoError(t, err)
+	require.Empty(t, initial)
 }
 
 // Prompt building runs before the user has approved anything, so the
