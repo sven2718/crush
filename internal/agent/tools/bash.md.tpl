@@ -1,45 +1,61 @@
 Execute shell commands. Commands that run past the timeout move to the background and return a shell ID.
 
-<usage>
-- Runs in mvdan/sh, a Bash-compatible interpreter, on every platform including Windows. Use forward slashes in paths.
-{{- if .Coreutils }}
-- These coreutils are built in and behave the same on every platform and distro, including macOS and Windows:
-  b2sum|base32|base64|basename|bc|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|cut|date|dd|diff|dirname|du|env|expand|expr|find|fmt|fold|grep|gunzip|gzcat|gzip|head|id|install|join|link|ln|logname|look|ls|md5sum|mkdir|mktemp|mv|nice|nl|nohup|nproc|numfmt|od|paste|patch|pr|printenv|readlink|realpath|rm|rmdir|sed|seq|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|shuf|sleep|sort|split|stat|strings|sum|sync|tac|tail|tar|tee|time|timeout|touch|tr|truncate|tsort|tty|uname|uncompress|unexpand|uniq|unlink|unzip|uudecode|uuencode|wc|which|whoami|xargs|yes|zcat|zip
+<cross_platform>
+Uses mvdan/sh interpreter (Bash-compatible on all platforms including Windows).
+Use forward slashes for paths: "ls C:/foo/bar" not "ls C:\foo\bar".
+{{- if .MsysUtils }}
+System coreutils mode provides these Git for Windows (MSYS2) binaries: {{ .MsysUtils }}.
+They take Windows paths only: use C:/foo/bar style; POSIX paths like /tmp or /c/foo will not resolve.
+{{- else }}
+Common shell builtins and Turtle core utilities are available on Windows.
 {{- end }}
-- Each command runs in a fresh shell; nothing persists between calls. Prefer absolute paths over `cd`.
-- Use the grep, glob, view, and ls tools instead of `grep`, `find`, `cat`, `head`, `tail`, and `ls`.
+</cross_platform>
+
+<execution_steps>
+1. Directory Verification: If creating directories/files, use LS tool to verify parent exists
+2. Security Check: Dangerous commands ({{ .BannedCommands }}) require explicit user approval with a warning popup in normal mode; YOLO mode blocks them without asking; Sysadmin mode approves them without asking. Safe read-only commands always execute without prompts
+3. Command Execution: Execute with proper quoting, capture output
+4. Auto-Background: Commands exceeding 1 minute (default, configurable via `auto_background_after`) automatically move to background and return shell ID
+5. Output Processing: Truncate if exceeds {{ .MaxOutputLength }} characters. The truncation marker names a file holding the complete output - read it with the view tool when the omitted middle matters
+6. Return Result: Include errors, metadata with <cwd></cwd> tags
+</execution_steps>
+
+<usage_notes>
+- Command required, working_dir optional (defaults to current directory)
+- IMPORTANT: Use Grep/Glob/Agent tools instead of 'find'/'grep'. Use View/LS tools instead of 'cat'/'head'/'tail'/'ls'
+- Chain with ';' or '&&', avoid newlines except in quoted strings
+- Each command runs in independent shell (no state persistence between calls)
+- Prefer absolute paths over 'cd' (use 'cd' only if user explicitly requests)
+- Run privileged commands with plain `sudo`, never `sudo -n`: the user can approve with Touch ID or another PAM method, and without one sudo fails at once ("a terminal is required") instead of hanging. Each command authenticates separately
 {{- if .RgAvailable }}
-- When you must search from the shell, use `rg`.
+- Ripgrep (`rg`) is available; prefer it over `grep` for faster, more intuitive searching
 {{- end }}
-- Chain commands with `;` or `&&`; avoid newlines outside quoted strings.
-- Dangerous commands ({{ .BannedCommands }}) need explicit user approval.
-- Output over {{ .MaxOutputLength }} characters is truncated; the marker names a file with the full output, which you can view.
-- Use plain `sudo`, never `sudo -n`; the user can approve with Touch ID or another PAM method.
 {{- if .Terminal }}
 - Commands that need a terminal (password prompts, confirmations, full-screen TUIs) belong in the terminal tool.
 {{- else }}
 - Commands that need a terminal (password prompts, confirmations, full-screen TUIs) cannot run here; ask the user to run them.
 {{- end }}
-</usage>
+</usage_notes>
 
 <background_jobs>
 - Run servers, watchers, and anything that never exits with run_in_background=true. Never append `&`.
 - Builds, tests, git, and short scripts run in the foreground.
 - A background job buys you time; keep working instead of calling job_output right away.
 {{- if .JobReports}}
-- When a background job finishes you get a `<job-report>` that starts a new turn. If the rest of your work needs its result, end your turn instead of waiting. Use job_output only for jobs that never report: ones still starting up (like a server), ones you killed, or ones that never exit.
+- When a background job finishes you get a `<job-report>` with its exit status and output, starting a new turn if you are idle. When the rest of your work needs the job's result, end your turn instead of waiting on it.
+- Use job_output for a progress check such as a server's startup log. No report comes for a job you stopped with job_kill, one whose finish job_output already showed you, or one that never exits.
 {{- else}}
 - Call job_output when the job's result is the next thing you need. wait=true blocks up to 2 minutes; use it only when waiting is the useful thing to do.
 {{- end}}
-- job_kill stops a job; job_list finds a job ID you lost.
-</background_jobs>
+- job_kill stops a job; call job_output with no shell_id to list this session's jobs and find a job ID you lost.
+</background_execution>
 
 <git_commits>
-Only commit when the user asks. Then:
+When the user or project instructions call for a commit, follow the project's conventions. Otherwise leave changes uncommitted. For a commit:
 1. Run `git status`, `git diff`, and `git log -n 5` together to see the changes and the repo's message style.
-2. Stage only relevant files. Never update git config, never use `-i`, never make empty commits, never push.
+2. Stage only relevant files. Leave git config alone. A commit does not imply permission to push.
 3. Write the message for a future reader who doesn't know the code: say why the change exists and what it enables, not which files or functions changed. First line under 72 characters, clear verb ("add" a capability, "update" an enhancement, "fix" a bug). Add a body only when the reasoning needs it.
-4. Commit{{ if or (eq .Attribution.TrailerStyle "assisted-by") (eq .Attribution.TrailerStyle "co-authored-by")}} with attribution{{ end }} using a HEREDOC:
+4. Unless the project specifies its own format, commit{{ if or (eq .Attribution.TrailerStyle "assisted-by") (eq .Attribution.TrailerStyle "co-authored-by")}} with attribution{{ end }} using a HEREDOC:
    git commit -m "$(cat <<'EOF'
 Commit message here.
 {{ if .Attribution.GeneratedWith }}

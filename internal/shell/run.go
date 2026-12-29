@@ -238,12 +238,16 @@ func RunAndCapturePTY(ctx context.Context, opts RunOptions) (CaptureResult, erro
 }
 
 // newRunner constructs an [interp.Runner] configured with the standard
-// Crush handler stack. Shared by the stateless [Run] entrypoint and the
 // stateful [Shell] so the two surfaces cannot drift. opts.WorkingDir and
 // opts.Env are used as given, under the overrides ctx carries (see
 // [WithEnv]); opts.Logger is ignored.
 func newRunner(ctx context.Context, opts *Options, stdin io.Reader, stdout, stderr io.Writer) (*interp.Runner, error) {
 	environ := forcedEnv(ctx, opts.Env, opts.HardenGit)
+	// Git for Windows utilities are an explicit system-coreutils choice:
+	// Turtle and auto modes must not silently bypass the interpreter's PATH.
+	if opts.Coreutils == CoreutilsSystem {
+		environ = withMsysPosixUtils(environ)
+	}
 	return interp.New(
 		interp.StdIO(stdin, stdout, stderr),
 		interp.Interactive(false),

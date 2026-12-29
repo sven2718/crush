@@ -87,8 +87,10 @@ type bashDescriptionData struct {
 	RgAvailable     bool
 	GhAvailable     bool
 	JobReports      bool
-	Coreutils       bool
-	Terminal        bool
+	// MsysUtils is non-empty only in system coreutils mode, where Git for
+	// Windows supplies the GNU toolchain and its Windows-path semantics.
+	MsysUtils string
+	Terminal  bool
 }
 
 // defaultBlockedCommands is the built-in dangerous-command list. It is a
@@ -221,6 +223,10 @@ func resolveBlockedCommands(perms *config.Permissions) []string {
 }
 
 func bashDescription(attribution *config.Attribution, modelID string, blocked []string, jobReports bool, coreutils shell.CoreutilsMode, terminal bool) string {
+	var msysUtils string
+	if coreutils == shell.CoreutilsSystem {
+		msysUtils = strings.Join(shell.MsysPosixUtils(), ", ")
+	}
 	var out bytes.Buffer
 	if err := bashDescriptionTpl.Execute(&out, bashDescriptionData{
 		BannedCommands:  strings.Join(blocked, ", "),
@@ -230,7 +236,7 @@ func bashDescription(attribution *config.Attribution, modelID string, blocked []
 		RgAvailable:     getRg() != "",
 		GhAvailable:     ghAvailable,
 		JobReports:      jobReports,
-		Coreutils:       coreutils != shell.CoreutilsOff,
+		MsysUtils:       msysUtils,
 		Terminal:        terminal,
 	}); err != nil {
 		// this should never happen.
@@ -463,7 +469,6 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 		}
 		fastFailTimer.Stop()
 		stdout, stderr, done, execErr := bgShell.GetOutput()
-
 		if done {
 			// Command failed or completed very quickly
 			bgManager.Remove(bgShell.ID)
@@ -529,7 +534,6 @@ wait:
 		}
 	}
 	stdout, stderr, done, execErr := bgShell.GetOutput()
-
 	if done {
 		// Command completed within threshold - return synchronously
 		// Remove from background manager since we're returning directly
@@ -551,6 +555,7 @@ wait:
 	// Still running - keep as background job
 	bgShell.MarkBackground()
 	jobs.watch(scope, bgShell)
+	output := formatOutput(ctx, stdout, stderr, nil, spillDir)
 	metadata := BashResponseMetadata{
 		StartTime:        startTime.UnixMilli(),
 		EndTime:          time.Now().UnixMilli(),

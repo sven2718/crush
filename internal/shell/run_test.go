@@ -169,9 +169,13 @@ func TestRun_CtxCancel_BusyLoop(t *testing.T) {
 	}
 }
 
-// TestRun_CtxCancel_ExternalSleep verifies ctx cancellation reaches an
-// external process via mvdan's default exec. Uses sleep, which lives in
-// coreutils on Windows and /bin on Unix.
+// TestRun_CtxCancel_ExternalSleep verifies ctx cancellation reaches a
+// `sleep` command, whichever path it takes through the dispatcher.  On
+// Linux/macOS that's mvdan's default exec to `/bin/sleep`; on Windows
+// it's the in-process `sleep` builtin in extracoreutils.go (added to
+// fill the same gap that motivated the `date`/`head`/`tail`/etc.
+// shims).  The cancellation contract is identical either way: when
+// the parent context is cancelled, Run must return promptly.
 func TestRun_CtxCancel_ExternalSleep(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	t.Cleanup(cancel)
