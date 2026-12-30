@@ -1632,7 +1632,7 @@ func (c *coordinator) buildSelectedModel(ctx context.Context, slot config.Select
 	// blocking a session forever. Retries get a fresh budget each attempt.
 	languageModel = newRequestGuardModel(languageModel, c.cfg.Config().Options.GetRequestTimeout())
 	languageModel = newRefusalRetryModel(languageModel)
-	languageModel = newThinkingReplayModel(languageModel)
+	languageModel = newThinkingReplayModel(languageModel, c.notify)
 	languageModel = newToolCallFinishModel(languageModel)
 
 	// Hyper completions no longer report the hypercredit balance, so wrap

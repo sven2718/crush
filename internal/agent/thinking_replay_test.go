@@ -109,7 +109,7 @@ func TestThinkingReplayModel_RetriesWithoutPriorReasoning(t *testing.T) {
 			inner := &staleReasoningModel{inStream: inStream}
 			original := replayPrompt()
 
-			last := lastPartType(t, newThinkingReplayModel(inner), fantasy.Call{Prompt: original})
+			last := lastPartType(t, newThinkingReplayModel(inner, nil), fantasy.Call{Prompt: original})
 			require.Equal(t, fantasy.StreamPartTypeFinish, last.Type)
 			require.Len(t, inner.prompts, 2)
 			require.Equal(t, replayPrompt(), original, "the caller's prompt is not modified")
@@ -170,7 +170,8 @@ func TestThinkingReplayModel_RemembersSession(t *testing.T) {
 			t.Cleanup(func() { thinkingReplaySessions.Del(tc.sessionID) })
 			ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, tc.sessionID)
 			inner := &staleReasoningModel{}
-			model := newThinkingReplayModel(inner)
+			notifier := &recordNotifier{}
+			model := newThinkingReplayModel(inner, notifier)
 
 			for range 2 {
 				_, err := model.Generate(ctx, fantasy.Call{Prompt: replayPrompt()})
@@ -181,10 +182,14 @@ func TestThinkingReplayModel_RemembersSession(t *testing.T) {
 			for range stream {
 			}
 
+			require.Equal(t, tc.sticky, ReasoningDegraded(tc.sessionID))
 			if !tc.sticky {
+				require.Empty(t, notifier.sent)
 				require.Len(t, inner.prompts, 6, "every request fails once before the retry")
 				return
 			}
+			require.Len(t, notifier.byType("reasoning_degraded"), 1)
+			require.Equal(t, tc.sessionID, notifier.sent[0].SessionID)
 			require.Len(t, inner.prompts, 4, "only the first request fails")
 			require.False(t, hasPriorReasoning(inner.prompts[2]))
 			require.False(t, hasPriorReasoning(inner.prompts[3]))
@@ -219,7 +224,7 @@ func TestThinkingReplayModel_LeavesOtherFailuresAlone(t *testing.T) {
 				calls++
 				yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeError, Error: tc.err})
 			}
-			last := lastPartType(t, newThinkingReplayModel(inner), fantasy.Call{Prompt: tc.prompt})
+			last := lastPartType(t, newThinkingReplayModel(inner, nil), fantasy.Call{Prompt: tc.prompt})
 			require.Equal(t, fantasy.StreamPartTypeError, last.Type)
 			require.Equal(t, tc.err, last.Error)
 			require.Equal(t, 1, calls)
@@ -236,14 +241,14 @@ func TestThinkingReplayModel_DoesNotRetryOnceStreaming(t *testing.T) {
 		_ = yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextStart, ID: "t"}) &&
 			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeError, Error: signatureError()})
 	}
-	last := lastPartType(t, newThinkingReplayModel(inner), fantasy.Call{Prompt: replayPrompt()})
+	last := lastPartType(t, newThinkingReplayModel(inner, nil), fantasy.Call{Prompt: replayPrompt()})
 	require.Equal(t, fantasy.StreamPartTypeError, last.Type)
 	require.Equal(t, 1, calls)
 }
 
 func TestThinkingReplayModel_NilModel(t *testing.T) {
 	t.Parallel()
-	require.Nil(t, newThinkingReplayModel(nil))
+	require.Nil(t, newThinkingReplayModel(nil, nil))
 }
 
 func TestStoreReasoningMetadata_AnthropicBlocks(t *testing.T) {

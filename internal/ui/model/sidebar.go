@@ -10,6 +10,7 @@ import (
 	"unsafe"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/crush/internal/agent"
 	mcp "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/session"
@@ -47,6 +48,9 @@ func (m *UI) modelInfo(width int) string {
 					reasoningInfo = "Thinking On"
 				} else {
 					reasoningInfo = "Thinking Off"
+				}
+				if m.session != nil && agent.ReasoningDegraded(m.session.ID) {
+					reasoningInfo += " (degraded)"
 				}
 			}
 		}

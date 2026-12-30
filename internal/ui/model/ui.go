@@ -7844,6 +7844,13 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 		// Terminal edge like TypeAgentFinished; fall through to the
 		// busy/queue refresh below.
 		m.endPendingTurn(n.SessionID)
+	case notify.TypeReasoningDegraded:
+		warning := "Provider rejected reasoning history. Retrying without prior turns' reasoning."
+		if m.session == nil || m.session.ID != n.SessionID {
+			return util.ReportWarn(fmt.Sprintf("Session %.8s: %s", n.SessionID, warning))
+		}
+		m.invalidateFrames()
+		return util.ReportWarn(warning)
 	case notify.TypeReAuthenticate:
 		return m.handleReAuthenticate(n.ProviderID)
 	case notify.TypeAWSSSOAuth:

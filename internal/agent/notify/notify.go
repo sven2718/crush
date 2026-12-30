@@ -35,6 +35,9 @@ const (
 	// is. Nothing marks its end: the wait is over once the reply has
 	// content or the turn ends.
 	TypeRetrying Type = "retrying"
+	// TypeReasoningDegraded marks the first rejection of a session's
+	// reasoning history that triggers replay without it.
+	TypeReasoningDegraded Type = "reasoning_degraded"
 )
 
 // Notification represents a domain event published by the agent.

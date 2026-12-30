@@ -9,14 +9,23 @@ import (
 	"strings"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/pubsub"
 )
 
 // thinkingReplaySessions holds the sessions whose stored reasoning the
 // provider refused. Their requests drop earlier reasoning up front instead of
 // failing once per request.
 var thinkingReplaySessions = csync.NewMap[string, struct{}]()
+
+// ReasoningDegraded reports whether this process omits prior turns' reasoning
+// when replaying the session. The stored messages themselves are intact.
+func ReasoningDegraded(sessionID string) bool {
+	_, ok := thinkingReplaySessions.Get(sessionID)
+	return ok
+}
 
 // thinkingReplayModel recovers a session whose stored reasoning the provider
 // no longer accepts. Anthropic binds a thinking block's signature to the
@@ -28,13 +37,14 @@ var thinkingReplaySessions = csync.NewMap[string, struct{}]()
 // requests skip the failed attempt.
 type thinkingReplayModel struct {
 	fantasy.LanguageModel
+	notify pubsub.Publisher[notify.Notification]
 }
 
-func newThinkingReplayModel(m fantasy.LanguageModel) fantasy.LanguageModel {
+func newThinkingReplayModel(m fantasy.LanguageModel, events pubsub.Publisher[notify.Notification]) fantasy.LanguageModel {
 	if m == nil {
 		return nil
 	}
-	return thinkingReplayModel{LanguageModel: m}
+	return thinkingReplayModel{LanguageModel: m, notify: events}
 }
 
 // Generate implements [fantasy.LanguageModel].
@@ -42,7 +52,7 @@ func (m thinkingReplayModel) Generate(ctx context.Context, call fantasy.Call) (*
 	call = stripKnownSession(ctx, call)
 	resp, err := m.LanguageModel.Generate(ctx, call)
 	if err != nil {
-		if stripped, ok := withoutPriorReasoning(ctx, call, err); ok {
+		if stripped, ok := m.withoutPriorReasoning(ctx, call, err); ok {
 			return m.LanguageModel.Generate(ctx, stripped)
 		}
 	}
@@ -54,7 +64,7 @@ func (m thinkingReplayModel) Stream(ctx context.Context, call fantasy.Call) (fan
 	call = stripKnownSession(ctx, call)
 	inner, err := m.LanguageModel.Stream(ctx, call)
 	if err != nil {
-		if stripped, ok := withoutPriorReasoning(ctx, call, err); ok {
+		if stripped, ok := m.withoutPriorReasoning(ctx, call, err); ok {
 			return m.LanguageModel.Stream(ctx, stripped)
 		}
 		return nil, err
@@ -64,7 +74,7 @@ func (m thinkingReplayModel) Stream(ctx context.Context, call fantasy.Call) (fan
 		started := false
 		inner(func(part fantasy.StreamPart) bool {
 			if part.Type == fantasy.StreamPartTypeError && !started {
-				if stripped, ok := withoutPriorReasoning(ctx, call, part.Error); ok {
+				if stripped, ok := m.withoutPriorReasoning(ctx, call, part.Error); ok {
 					retry = &stripped
 					return false
 				}
@@ -85,7 +95,7 @@ func (m thinkingReplayModel) Stream(ctx context.Context, call fantasy.Call) (fan
 }
 
 func stripKnownSession(ctx context.Context, call fantasy.Call) fantasy.Call {
-	if _, ok := thinkingReplaySessions.Get(tools.GetSessionFromContext(ctx)); ok {
+	if ReasoningDegraded(tools.GetSessionFromContext(ctx)) {
 		call, _ = stripPriorReasoning(call)
 	}
 	return call
@@ -94,7 +104,7 @@ func stripKnownSession(ctx context.Context, call fantasy.Call) fantasy.Call {
 // withoutPriorReasoning returns call minus the reasoning of earlier turns
 // when err says the provider refused replayed reasoning and there was some to
 // drop, and remembers the session so its later requests do the same.
-func withoutPriorReasoning(ctx context.Context, call fantasy.Call, err error) (fantasy.Call, bool) {
+func (m thinkingReplayModel) withoutPriorReasoning(ctx context.Context, call fantasy.Call, err error) (fantasy.Call, bool) {
 	if !isThinkingReplayError(err) {
 		return call, false
 	}
@@ -102,10 +112,16 @@ func withoutPriorReasoning(ctx context.Context, call fantasy.Call, err error) (f
 	if !ok {
 		return call, false
 	}
-	if sessionID := tools.GetSessionFromContext(ctx); sessionID != "" {
-		thinkingReplaySessions.Set(sessionID, struct{}{})
+	sessionID := tools.GetSessionFromContext(ctx)
+	if sessionID != "" {
+		if _, known := thinkingReplaySessions.LoadOrStore(sessionID, struct{}{}); !known && m.notify != nil {
+			m.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+				SessionID: sessionID,
+				Type:      notify.TypeReasoningDegraded,
+			})
+		}
 	}
-	slog.Warn("Provider rejected replayed reasoning, retrying without it", "error", err)
+	slog.Warn("Provider rejected replayed reasoning, retrying without it", "session_id", sessionID, "error", err)
 	return stripped, true
 }
 
