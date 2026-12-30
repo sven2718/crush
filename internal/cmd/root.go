@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -200,8 +201,15 @@ crush --continue
 		// Don't leak the errors to the TUI
 		browser.Stderr = nil
 		browser.Stdout = nil
+		// Keep pictures in the text grid: through the Windows console
+		// bridge, mintty loses both iTerm2 and Sixel images on redraw.
+		protocol := tea.ImageProtocolAuto
+		if runtime.GOOS == "windows" && env.Getenv("TERM_PROGRAM") == "mintty" {
+			protocol = tea.ImageProtocolHalfBlocks
+		}
 		program := tea.NewProgram(
 			model,
+			tea.WithImageProtocol(protocol),
 			tea.WithEnvironment(env),
 			tea.WithContext(cmd.Context()),
 			tea.WithFilter(inputFilter.Filter),
